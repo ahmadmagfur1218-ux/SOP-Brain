@@ -741,7 +741,7 @@
   },
   "rbac": {
     "accessDeniedTitle": "You do not have access",
-    "accessDeniedDesc": "Your account role does not have permission to view this page. Contact an Administrator if you need additional access.",
+    "accessDeniedDesc": "You do not have access to this page due to role-based access restrictions configured for your account role. Contact an Administrator if you need additional permissions.",
     "backToHome": "Back to Home",
     "userLoginTitle": "User Login Management",
     "userLoginSubtitle": "Manage user accounts allowed to sign in and assign each user to a Role permission profile.",

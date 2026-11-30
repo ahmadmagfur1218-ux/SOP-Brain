@@ -30,7 +30,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { fetchApiJson } from '../lib/apiClient';
+import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
 import { LOCAL_BRIDGE_SCRIPT } from '../lib/erpBridgeTemplate';
@@ -319,6 +319,11 @@ export function ErpStockView({
     [idToken]
   );
 
+  const canViewStock =
+    !rbacPermissions ||
+    hasMenuPermission(rbacPermissions, 'erp_inventory', 'view') ||
+    hasMenuPermission(rbacPermissions, 'erp_bi_inventory', 'view');
+
   const checkStatus = useCallback(
     async (alsoRefreshCache = false) => {
       setLoadingStatus(true);
@@ -341,7 +346,7 @@ export function ErpStockView({
           'Gagal memeriksa koneksi MySQL ERP.'
         );
         setStatus(data);
-        if (data.connected) {
+        if (data.connected && canViewStock) {
           await fetchStock({
             q: appliedSearch,
             warehouse: warehouseFilter,
@@ -351,7 +356,7 @@ export function ErpStockView({
             qtySort,
             refresh: alsoRefreshCache,
           });
-        } else {
+        } else if (!data.connected) {
           setStockData(null);
         }
       } catch (err) {
@@ -360,7 +365,16 @@ export function ErpStockView({
         setLoadingStatus(false);
       }
     },
-    [appliedSearch, fetchStock, idToken, onlyLowStock, qtySort, selectedCategory, warehouseFilter]
+    [
+      appliedSearch,
+      canViewStock,
+      fetchStock,
+      idToken,
+      onlyLowStock,
+      qtySort,
+      selectedCategory,
+      warehouseFilter,
+    ]
   );
 
   useEffect(() => {
@@ -698,7 +712,7 @@ export function ErpStockView({
         </div>
       </div>
 
-      {errorMsg && (
+      {errorMsg && !isAccessDeniedError(errorMsg) && (
         <div className="bg-[var(--danger)]/10 border border-[var(--danger)]/35 rounded-xl px-4 py-3 text-xs text-[var(--danger)] flex items-center justify-between gap-3">
           <span>{errorMsg}</span>
           <button
@@ -716,7 +730,7 @@ export function ErpStockView({
           <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
           <span>{t('erp.checkingConnection')}</span>
         </div>
-      ) : status?.connected && stockData ? (
+      ) : status?.connected ? (
         <>
           {/* Connection Verified Strip + Module Switcher */}
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -817,6 +831,29 @@ export function ErpStockView({
               pendingNavTarget={pendingNavTarget}
               onClearPendingNav={onClearPendingNav}
             />
+          ) : !stockData ? (
+            loadingStock ? (
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-[var(--text-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                <span>Memuat data stok gudang dari ERP...</span>
+              </div>
+            ) : !canViewStock || isAccessDeniedError(errorMsg) ? (
+              <AccessDeniedView compact menuLabel={t('menu.erpStock')} />
+            ) : (
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-6 text-center space-y-3">
+                <p className="text-xs text-[var(--text-muted)]">
+                  {errorMsg || 'Data stok gudang belum dapat dimuat.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void fetchStock({ refresh: true })}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Coba Muat Ulang</span>
+                </button>
+              </div>
+            )
           ) : (
             <>
               {/* Stock Mode Switcher: Daftar Stok | Mode Peta Gudang | Pengaturan Gudang */}

@@ -68,6 +68,34 @@ export async function waitForBackendReady(
   return activeHealthWaitPromise;
 }
 
+export const DEFAULT_ROLE_ACCESS_DENIED_MESSAGE =
+  'Anda tidak memiliki akses untuk halaman ini karena pembatasan hak akses yang berlaku sesuai ketentuan role akun Anda.';
+
+export class ApiAccessDeniedError extends Error {
+  readonly status = 403;
+  readonly code = 'FORBIDDEN_ROLE_ACCESS';
+
+  constructor(message = DEFAULT_ROLE_ACCESS_DENIED_MESSAGE) {
+    super(message);
+    this.name = 'ApiAccessDeniedError';
+  }
+}
+
+export function isAccessDeniedError(errOrMessage: unknown): boolean {
+  if (errOrMessage instanceof ApiAccessDeniedError) return true;
+  if (errOrMessage && typeof errOrMessage === 'object') {
+    const rec = errOrMessage as { status?: unknown; code?: unknown; message?: unknown };
+    if (rec.status === 403 || rec.code === 'FORBIDDEN_ROLE_ACCESS') return true;
+    if (typeof rec.message === 'string') return isAccessDeniedError(rec.message);
+  }
+  if (typeof errOrMessage === 'string') {
+    return /403\s*forbidden|http\s*403|tidak\s+memiliki\s+akses|tidak\s+ada\s+akses|pembatasan\s+(hak\s+)?akses|forbidden_role_access|you\s+do\s+not\s+have\s+access|access\s+denied/i.test(
+      errOrMessage
+    );
+  }
+  return false;
+}
+
 export async function fetchApiJson<T>(
   url: string,
   init: RequestInit,
@@ -112,6 +140,26 @@ export async function fetchApiJson<T>(
       contentType.includes('text/html') ||
       lowerTrimmed.startsWith('<!doctype') ||
       lowerTrimmed.startsWith('<html');
+
+    // Never treat HTTP 403 (Role / Permission Forbidden) as a server warmup or HTML error
+    if (resp.status === 403) {
+      let forbiddenMessage = DEFAULT_ROLE_ACCESS_DENIED_MESSAGE;
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed403 = JSON.parse(trimmed) as { error?: unknown; code?: unknown };
+          if (typeof parsed403.error === 'string' && parsed403.error.trim()) {
+            const raw403 = parsed403.error.trim();
+            forbiddenMessage =
+              parsed403.code === 'FORBIDDEN_ROLE_ACCESS' && raw403 === 'Anda tidak memiliki akses'
+                ? DEFAULT_ROLE_ACCESS_DENIED_MESSAGE
+                : raw403;
+          }
+        } catch {
+          // Keep default role access denied message
+        }
+      }
+      throw new ApiAccessDeniedError(forbiddenMessage);
+    }
 
     const isStartingServerPage =
       looksLikeHtml && /starting\s+server|warming\s+up|please\s+wait/i.test(trimmed);
@@ -223,6 +271,24 @@ export async function streamApiSse<TDone>(
     }
 
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+
+    if (resp.status === 403) {
+      const rawText = await resp.text();
+      let errMessage = DEFAULT_ROLE_ACCESS_DENIED_MESSAGE;
+      try {
+        const parsed = JSON.parse(rawText) as { error?: string; code?: string };
+        if (parsed?.error && parsed.error.trim()) {
+          errMessage =
+            parsed.code === 'FORBIDDEN_ROLE_ACCESS' && parsed.error.trim() === 'Anda tidak memiliki akses'
+              ? DEFAULT_ROLE_ACCESS_DENIED_MESSAGE
+              : parsed.error.trim();
+        }
+      } catch {
+        // Keep default role access denied message
+      }
+      throw new ApiAccessDeniedError(errMessage);
+    }
+
     const isTransient =
       contentType.includes('text/html') ||
       resp.status === 502 ||

@@ -1835,6 +1835,9 @@ function SopBrainApp() {
                   assets={assets}
                   schedules={maintenanceSchedules}
                   loading={dataLoading}
+                  rbacPermissions={rbacPerms}
+                  roleCode={rbacSession?.role.code}
+                  roleName={rbacSession?.role.name}
                   onAssetsChange={setAssets}
                   onSchedulesChange={setMaintenanceSchedules}
                   onAskAiQuestion={(question) => {

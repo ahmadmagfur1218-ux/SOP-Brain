@@ -741,7 +741,7 @@
   },
   "rbac": {
     "accessDeniedTitle": "Anda tidak memiliki akses",
-    "accessDeniedDesc": "Role akun Anda belum memiliki izin untuk membuka halaman ini. Hubungi Administrator apabila Anda memerlukan akses tambahan.",
+    "accessDeniedDesc": "Anda tidak memiliki akses untuk halaman ini karena pembatasan hak akses yang berlaku sesuai ketentuan role akun Anda. Hubungi Administrator apabila Anda memerlukan akses tambahan.",
     "backToHome": "Kembali ke Halaman Utama",
     "userLoginTitle": "Manajemen User Login",
     "userLoginSubtitle": "Kelola akun pengguna yang diizinkan masuk ke sistem dan hubungkan setiap akun dengan Role hak akses.",

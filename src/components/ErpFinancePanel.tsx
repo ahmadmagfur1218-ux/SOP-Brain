@@ -8,8 +8,9 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { fetchApiJson } from '../lib/apiClient';
+import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
+import { AccessDeniedView } from './AccessDeniedView';
 import { ErpPeriodFilterBar } from './ErpPeriodFilterBar';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
 import { useI18n } from '../lib/i18n';
@@ -366,6 +367,9 @@ export function ErpFinancePanel({
   }
 
   if (errorMsg && !data) {
+    if (isAccessDeniedError(errorMsg)) {
+      return <AccessDeniedView compact menuLabel="Finance & Accounting" />;
+    }
     const needsUpgrade = /404|Endpoint tidak ditemukan|\/finance/i.test(errorMsg);
     return (
       <div className="bg-[var(--danger-soft)] dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/70 rounded-xl p-5 space-y-3 text-xs text-rose-900 dark:text-rose-200">

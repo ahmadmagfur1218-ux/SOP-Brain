@@ -8,6 +8,8 @@ import {
   Info,
   RefreshCw,
 } from 'lucide-react';
+import { isAccessDeniedError } from '../../lib/apiClient';
+import { AccessDeniedView } from '../AccessDeniedView';
 import {
   MONTH_FULL_ID,
   MONTH_SERIES_PALETTE,
@@ -788,35 +790,39 @@ export const BiFinancePerformanceKpi: React.FC<BiFinancePerformanceKpiProps> = (
 
       {/* Error State */}
       {errorMsg && !loading && (
-        <div className="bg-[var(--surface)] border border-rose-300 dark:border-rose-800 rounded-xl p-6 space-y-3">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h4 className="text-sm font-semibold text-[var(--text)]">
-                Data Keuangan ERP Belum Dapat Dimuat
-              </h4>
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">{errorMsg}</p>
+        isAccessDeniedError(errorMsg) ? (
+          <AccessDeniedView compact menuLabel="BI Finance" />
+        ) : (
+          <div className="bg-[var(--surface)] border border-rose-300 dark:border-rose-800 rounded-xl p-6 space-y-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h4 className="text-sm font-semibold text-[var(--text)]">
+                  Data Keuangan ERP Belum Dapat Dimuat
+                </h4>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">{errorMsg}</p>
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => void fetchFinanceData({ refresh: true })}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-95 cursor-pointer"
-            >
-              Coba Lagi
-            </button>
-            {onDownloadBridge && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={onDownloadBridge}
-                className="px-3.5 py-2 text-xs font-medium rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
+                onClick={() => void fetchFinanceData({ refresh: true })}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-95 cursor-pointer"
               >
-                Unduh Bridge ERP Lokal
+                Coba Lagi
               </button>
-            )}
+              {onDownloadBridge && (
+                <button
+                  type="button"
+                  onClick={onDownloadBridge}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
+                >
+                  Unduh Bridge ERP Lokal
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
 
       {/* Empty State */}

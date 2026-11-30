@@ -19,9 +19,10 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { fetchApiJson } from '../lib/apiClient';
+import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
+import { AccessDeniedView } from './AccessDeniedView';
 import {
   classifyGrnStatusCode,
   classifyStandardStatusCode,
@@ -843,6 +844,9 @@ export function ErpPurchasingPanel({
   }
 
   if (errorMsg && !data) {
+    if (isAccessDeniedError(errorMsg)) {
+      return <AccessDeniedView compact menuLabel="Purchasing & Pembelian" />;
+    }
     const isServerWarmupError = /Starting Server|memulai ulang|HTTP 200.*HTML|HTML.*bukan JSON/i.test(errorMsg);
     const needsUpgrade = !isServerWarmupError && /404|Endpoint tidak ditemukan|\/purchasing/i.test(errorMsg);
     return (

@@ -246,7 +246,8 @@ const requireMenuAccess =
     const allowed = ids.some((id) => hasMenuPermission(req.rbacPermissions, id, action));
     if (!allowed) {
       res.status(403).json({
-        error: 'Anda tidak memiliki akses',
+        error:
+          'Anda tidak memiliki akses untuk halaman ini karena pembatasan hak akses yang berlaku sesuai ketentuan role akun Anda.',
         code: 'FORBIDDEN_ROLE_ACCESS',
         requiredMenu: ids,
         requiredAction: action,

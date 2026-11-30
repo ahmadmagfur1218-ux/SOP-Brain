@@ -26,6 +26,11 @@ import {
   type ErpAssetItem,
   type ErpAssetsQueryResult,
 } from './ErpAssetsPanel';
+import { AccessDeniedView } from './AccessDeniedView';
+import {
+  hasMenuPermission,
+  type RolePermissionMatrix,
+} from '../config/menuRegistry';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
 import {
@@ -73,6 +78,9 @@ interface AssetMaintenanceViewProps {
   assets: CompanyAsset[];
   schedules: AssetMaintenanceSchedule[];
   loading: boolean;
+  rbacPermissions?: RolePermissionMatrix | null;
+  roleCode?: string;
+  roleName?: string;
   onAssetsChange: (next: CompanyAsset[]) => void;
   onSchedulesChange: (next: AssetMaintenanceSchedule[]) => void;
   onAskAiQuestion: (question: string) => void;
@@ -182,13 +190,28 @@ export function AssetMaintenanceView({
   assets,
   schedules,
   loading,
+  rbacPermissions,
+  roleCode,
+  roleName,
   onAssetsChange,
   onSchedulesChange,
   onAskAiQuestion,
   onSendReminder,
 }: AssetMaintenanceViewProps) {
   const { t } = useI18n();
-  const canWrite = user.role !== 'Karyawan';
+  const canViewErpAssets = rbacPermissions
+    ? hasMenuPermission(rbacPermissions, 'erp_assets', 'view')
+    : true;
+  const canViewSchedules = rbacPermissions
+    ? hasMenuPermission(rbacPermissions, 'assets_schedule', 'view')
+    : true;
+  const canViewInventory = rbacPermissions
+    ? hasMenuPermission(rbacPermissions, 'assets_inventory', 'view')
+    : true;
+  const canWrite = rbacPermissions
+    ? hasMenuPermission(rbacPermissions, 'assets_maint', 'insert') ||
+      hasMenuPermission(rbacPermissions, 'assets_maint', 'update')
+    : user.role !== 'Karyawan';
 
   const triggerScheduleReminder = (s: AssetMaintenanceSchedule) => {
     if (!onSendReminder) return;
@@ -1418,19 +1441,42 @@ export function AssetMaintenanceView({
 
         {/* SUB-TAB 0: LIVE ERP FIXED ASSETS (m7_asset + m7_asset_depreciation) */}
         {subTab === 'erp' ? (
-          <div className="p-4">
-            <ErpAssetsPanel
-              idToken={idToken}
-              schedules={schedules}
-              canWrite={canWrite}
-              onCreateScheduleForErpAsset={handleCreateScheduleForErpAsset}
-              onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={downloadBridgeScript}
-              initialData={erpAssetsData}
-              onDataLoaded={setErpAssetsData}
-              compactHeader
+          canViewErpAssets ? (
+            <div className="p-4">
+              <ErpAssetsPanel
+                idToken={idToken}
+                schedules={schedules}
+                canWrite={canWrite}
+                onCreateScheduleForErpAsset={handleCreateScheduleForErpAsset}
+                onAskAiQuestion={onAskAiQuestion}
+                onDownloadBridge={downloadBridgeScript}
+                initialData={erpAssetsData}
+                onDataLoaded={setErpAssetsData}
+                compactHeader
+              />
+            </div>
+          ) : (
+            <AccessDeniedView
+              compact
+              menuLabel="Aset Tetap ERP"
+              roleCode={roleCode}
+              roleName={roleName}
             />
-          </div>
+          )
+        ) : (subTab === 'schedules' || subTab === 'timeline') && !canViewSchedules ? (
+          <AccessDeniedView
+            compact
+            menuLabel={subTab === 'timeline' ? 'Timeline Bulanan' : 'Jadwal Maintenance'}
+            roleCode={roleCode}
+            roleName={roleName}
+          />
+        ) : subTab === 'inventory' && !canViewInventory ? (
+          <AccessDeniedView
+            compact
+            menuLabel="Inventaris Manual"
+            roleCode={roleCode}
+            roleName={roleName}
+          />
         ) : loading ? (
           <div className="p-8 space-y-3">
             {[1, 2, 3, 4].map((row) => (

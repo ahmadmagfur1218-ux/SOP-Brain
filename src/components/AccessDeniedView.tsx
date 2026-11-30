@@ -6,6 +6,8 @@ interface AccessDeniedViewProps {
   menuLabel?: string;
   roleCode?: string;
   roleName?: string;
+  description?: string;
+  compact?: boolean;
   onGoHome?: () => void;
 }
 
@@ -13,6 +15,8 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
   menuLabel,
   roleCode,
   roleName,
+  description,
+  compact = false,
   onGoHome,
 }) => {
   const { t } = useI18n();
@@ -21,7 +25,13 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
     : roleName || '';
 
   return (
-    <div className="min-h-[65vh] flex items-center justify-center p-6">
+    <div
+      className={
+        compact
+          ? 'py-10 px-4 sm:px-6 flex items-center justify-center'
+          : 'min-h-[65vh] flex items-center justify-center p-6'
+      }
+    >
       <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-7 text-center space-y-4">
         <div className="w-12 h-12 mx-auto rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 flex items-center justify-center text-rose-600 dark:text-rose-400">
           <Lock className="w-5 h-5" />
@@ -31,13 +41,13 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
             {t('rbac.accessDeniedTitle')}
           </h2>
           {menuLabel && (
-            <p className="text-xs font-semibold text-[var(--accent)]">
+            <p className="text-xs font-semibold text-[var(--accent)] dark:text-[var(--accent-text)]">
               {menuLabel}
               {roleLabel ? ` · ${roleLabel}` : ''}
             </p>
           )}
           <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
-            {t('rbac.accessDeniedDesc')}
+            {description || t('rbac.accessDeniedDesc')}
           </p>
         </div>
         {onGoHome && (

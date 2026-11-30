@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Calendar, Download, Info, RefreshCw } from 'lucide-react';
+import { isAccessDeniedError } from '../../lib/apiClient';
 import { useI18n } from '../../lib/i18n';
+import { AccessDeniedView } from '../AccessDeniedView';
 import {
   MONTH_FULL_ID,
   MONTH_SERIES_PALETTE,
@@ -573,6 +575,9 @@ export const BiKpiStateViews: React.FC<{
   }
 
   if (errorMsg && !loading) {
+    if (isAccessDeniedError(errorMsg)) {
+      return <AccessDeniedView compact menuLabel="Business Intelligence (BI)" />;
+    }
     return (
       <div className="bg-[var(--surface)] border border-rose-300 dark:border-rose-800 rounded-xl p-6 space-y-3">
         <div className="flex items-start gap-3">

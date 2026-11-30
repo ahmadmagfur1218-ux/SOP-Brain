@@ -13,9 +13,10 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { fetchApiJson } from '../lib/apiClient';
+import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
 import type { AssetCategory, AssetMaintenanceSchedule } from '../types/sop';
+import { AccessDeniedView } from './AccessDeniedView';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
 import { useI18n } from '../lib/i18n';
 
@@ -405,6 +406,9 @@ export function ErpAssetsPanel({
   }
 
   if (errorMsg && !data) {
+    if (isAccessDeniedError(errorMsg)) {
+      return <AccessDeniedView compact menuLabel="Aset Tetap ERP" />;
+    }
     const isServerWarmupError =
       /starting\s+server|proses\s+booting|memulai\s+ulang|mengembalikan\s+html/i.test(errorMsg);
     const showBridgeDownload = Boolean(onDownloadBridge && !isServerWarmupError);
