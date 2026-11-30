@@ -1305,15 +1305,25 @@ async function startServer() {
     requireMenuAccess('ask_ai', 'view'),
     async (req: AuthRequest, res: Response) => {
       try {
-        const { question, history, divisions, visualCatalog } = req.body as {
+        const { question, history, divisions, visualCatalog, locale } = req.body as {
           question?: string;
           history?: { role: 'user' | 'assistant'; content: string }[];
           divisions?: Division[];
           visualCatalog?: SopVisualCatalogEntry[];
+          locale?: 'id' | 'en' | 'ja';
         };
+        const safeLocale: 'id' | 'en' | 'ja' =
+          locale === 'en' || locale === 'ja' ? locale : 'id';
 
         if (!question || !question.trim()) {
-          res.status(400).json({ error: 'Pertanyaan tidak boleh kosong.' });
+          res.status(400).json({
+            error:
+              safeLocale === 'en'
+                ? 'Question cannot be empty.'
+                : safeLocale === 'ja'
+                  ? '質問を入力してください。'
+                  : 'Pertanyaan tidak boleh kosong.',
+          });
           return;
         }
 
@@ -1372,10 +1382,22 @@ async function startServer() {
           type: 'status',
           text:
             wantsErpStockContext && allowedScopes.askAiErp
-              ? 'Memeriksa hak akses & mengambil data live ERP...'
+              ? safeLocale === 'en'
+                ? 'Checking access permissions & fetching live ERP data...'
+                : safeLocale === 'ja'
+                  ? 'アクセス権限を確認し、ERPライブデータを取得しています...'
+                  : 'Memeriksa hak akses & mengambil data live ERP...'
               : wantsAssetContext
-                ? 'Mengambil data aset & jadwal maintenance...'
-                : 'Menelusuri SOP yang relevan...',
+                ? safeLocale === 'en'
+                  ? 'Fetching asset & maintenance schedule data...'
+                  : safeLocale === 'ja'
+                    ? '資産およびメンテナンス予定データを取得しています...'
+                    : 'Mengambil data aset & jadwal maintenance...'
+                : safeLocale === 'en'
+                  ? 'Searching relevant SOP documents...'
+                  : safeLocale === 'ja'
+                    ? '関連するSOP文書を検索しています...'
+                    : 'Menelusuri SOP yang relevan...',
         });
 
         const assetContextPromise: Promise<AssetMaintenanceAiContext | undefined> =
@@ -1453,7 +1475,12 @@ async function startServer() {
 
         sendEvent({
           type: 'status',
-          text: 'Menyusun jawaban AI...',
+          text:
+            safeLocale === 'en'
+              ? 'Generating AI response...'
+              : safeLocale === 'ja'
+                ? 'AI回答を作成しています...'
+                : 'Menyusun jawaban AI...',
         });
 
         const result = await streamGroundedSopAnswer({
@@ -1471,6 +1498,7 @@ async function startServer() {
             allowedScopeLabels: buildAllowedScopeLabels(allowedScopes),
             deniedDomains: uniqueDeniedDomains,
           },
+          locale: safeLocale,
           onDelta: (textChunk) => {
             sendEvent({ type: 'delta', text: textChunk });
           },
@@ -1501,15 +1529,25 @@ async function startServer() {
     requireMenuAccess('ask_ai', 'view'),
     async (req: AuthRequest, res: Response) => {
       try {
-        const { question, history, divisions, visualCatalog } = req.body as {
+        const { question, history, divisions, visualCatalog, locale } = req.body as {
           question?: string;
           history?: { role: 'user' | 'assistant'; content: string }[];
           divisions?: Division[];
           visualCatalog?: SopVisualCatalogEntry[];
+          locale?: 'id' | 'en' | 'ja';
         };
+        const safeLocale: 'id' | 'en' | 'ja' =
+          locale === 'en' || locale === 'ja' ? locale : 'id';
 
         if (!question || !question.trim()) {
-          res.status(400).json({ error: 'Pertanyaan tidak boleh kosong.' });
+          res.status(400).json({
+            error:
+              safeLocale === 'en'
+                ? 'Question cannot be empty.'
+                : safeLocale === 'ja'
+                  ? '質問を入力してください。'
+                  : 'Pertanyaan tidak boleh kosong.',
+          });
           return;
         }
 
@@ -1632,6 +1670,7 @@ async function startServer() {
             allowedScopeLabels: buildAllowedScopeLabels(allowedScopes),
             deniedDomains: uniqueDeniedDomains,
           },
+          locale: safeLocale,
         });
 
         res.json(result);
@@ -2021,11 +2060,14 @@ async function startServer() {
         res.setHeader('Content-Type', cached.contentType);
         res.setHeader('Content-Encoding', 'gzip');
         res.setHeader('Vary', 'Accept-Encoding');
+        const isServiceWorker = req.path === '/sw.js' || req.path === '/registerSW.js';
         res.setHeader(
           'Cache-Control',
-          req.path.startsWith('/assets/')
-            ? 'public, max-age=31536000, immutable'
-            : 'public, max-age=3600'
+          isServiceWorker
+            ? 'no-store, no-cache, must-revalidate'
+            : req.path.startsWith('/assets/')
+              ? 'public, max-age=31536000, immutable'
+              : 'public, max-age=3600'
         );
         res.setHeader('Content-Length', String(cached.data.length));
         if (req.method === 'HEAD') {
@@ -2042,7 +2084,13 @@ async function startServer() {
       express.static(distPath, {
         index: false,
         setHeaders: (res, filePath) => {
-          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          const base = path.basename(filePath);
+          if (base === 'sw.js' || base === 'registerSW.js') {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else if (base === 'manifest.webmanifest') {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },

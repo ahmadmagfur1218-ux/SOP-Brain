@@ -2,9 +2,16 @@
 <html lang="id" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NARA AI — Semua Informasi, Satu Akses.</title>
     <meta name="description" content="NARA AI — Portal internal perusahaan untuk informasi ERP, SOP & dokumen, meeting & agenda, pengingat, dan pusat bantuan dalam satu akses." />
+    <meta id="nara-theme-color" name="theme-color" content="#0C1015" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="NARA AI" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta property="og:title" content="NARA AI — Semua Informasi, Satu Akses." />
     <meta property="og:description" content="NARA AI — Portal internal perusahaan untuk informasi ERP, SOP & dokumen, meeting & agenda, pengingat, dan pusat bantuan dalam satu akses." />
     <meta property="og:type" content="website" />
@@ -22,14 +29,17 @@
           } else {
             useDark = !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
           }
+          var themeColorMeta = document.getElementById('nara-theme-color');
           if (useDark) {
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
-            document.documentElement.style.backgroundColor = '#131316';
+            document.documentElement.style.backgroundColor = '#0C1015';
+            if (themeColorMeta) themeColorMeta.setAttribute('content', '#0C1015');
           } else {
             document.documentElement.classList.remove('dark');
             document.documentElement.style.colorScheme = 'light';
-            document.documentElement.style.backgroundColor = '#E3E5E8';
+            document.documentElement.style.backgroundColor = '#F2F6F6';
+            if (themeColorMeta) themeColorMeta.setAttribute('content', '#F2F6F6');
           }
 
           var storedLang = localStorage.getItem('sop-brain-locale');

@@ -16,7 +16,6 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
-  Menu,
   MessageSquareText,
   Package,
   PanelLeftClose,
@@ -40,12 +39,21 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
 import { LoginView } from './components/LoginView';
 import { MeetingView } from './components/MeetingView';
+import {
+  MobileAccountSheet,
+  MobileAppMenuSheet,
+  MobileBottomNav,
+  MobileBottomSheet,
+  MobileTopBar,
+  type MobileNavItem,
+} from './components/MobileAppShell';
 import { NotificationCenterView } from './components/NotificationCenterView';
 import {
   HeaderPendingDropdownSection,
   PendingCountBadge,
   PendingSummaryToast,
 } from './components/PendingTransactionWidgets';
+import { OfflineIndicator, PWAInstallButton } from './components/PwaUi';
 import { SopDetailModal } from './components/SopDetailModal';
 import { SopRepositoryView } from './components/SopRepositoryView';
 import { UserLoginManagementView } from './components/UserLoginManagementView';
@@ -236,6 +244,8 @@ function SopBrainApp() {
   const [erpSubmenuOpen, setErpSubmenuOpen] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileNotifOpen, setMobileNotifOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
@@ -876,6 +886,8 @@ function SopBrainApp() {
     });
     setNotifPopoverOpen(false);
     setMobileMenuOpen(false);
+    setMobileNotifOpen(false);
+    setMobileAccountOpen(false);
     setPendingToastVisible(false);
   };
 
@@ -1092,6 +1104,63 @@ function SopBrainApp() {
     : null;
   const translatedRole =
     rbacRoleTranslated || t(`roles.${user.role}`) || getRoleDisplayLabel(user.role);
+
+  const mobileShortLabelByView: Record<ActiveView, string> = {
+    dashboard: tr('Beranda', 'Home', 'ホーム'),
+    'erp-stock': tr('ERP Live', 'ERP Live', 'ERP'),
+    chat: tr('Tanya AI', 'Ask AI', 'AI質問'),
+    repository: tr('SOP', 'SOP', 'SOP'),
+    notifications: tr('Notifikasi', 'Alerts', '通知'),
+    meetings: tr('Meeting', 'Meetings', '会議'),
+    assets: tr('Aset', 'Assets', '資産'),
+    'ai-studio': tr('AI Studio', 'AI Studio', 'AI作成'),
+    'user-login': tr('Pengguna', 'Users', 'ユーザー'),
+    'user-role': tr('Role', 'Roles', '権限'),
+    admin: tr('Admin', 'Admin', '管理'),
+  };
+
+  const allMobileNavItems: MobileNavItem[] = navGroups.flatMap((grp) =>
+    grp.items
+      .filter((item) => item.visible)
+      .map((item) => ({
+        id: item.id,
+        label: item.label,
+        shortLabel: mobileShortLabelByView[item.id] || item.label,
+        icon: item.icon,
+        badgeCount: item.hasErpSubmenu ? pendingTxCount : item.count,
+        badgeUrgency: item.hasErpSubmenu ? pendingSummary?.highestUrgency : null,
+        highlight: item.id === 'chat',
+      }))
+  );
+
+  // Pick up to 4 ergonomic primary tabs for the mobile bottom bar in priority order
+  const primaryTabPriority: ActiveView[] = [
+    'dashboard',
+    'erp-stock',
+    'chat',
+    'repository',
+    'meetings',
+    'assets',
+    'notifications',
+  ];
+  const mobileBottomTabs: MobileNavItem[] = [];
+  for (const viewId of primaryTabPriority) {
+    if (mobileBottomTabs.length >= 4) break;
+    const found = allMobileNavItems.find((item) => item.id === viewId);
+    if (found) mobileBottomTabs.push(found);
+  }
+  const bottomTabIds = new Set(mobileBottomTabs.map((tab) => tab.id));
+  const isMoreTabActive = mobileMenuOpen || !bottomTabIds.has(activeView);
+  const moreTabBadgeCount = allMobileNavItems
+    .filter((item) => !bottomTabIds.has(item.id) && item.id !== 'notifications')
+    .reduce((sum, item) => sum + (item.badgeCount || 0), 0);
+
+  const mobileHeaderSubtitle =
+    activeView === 'erp-stock'
+      ? activeErpSubLabel || t('menu.erpLive')
+      : activeView === 'dashboard'
+        ? user.divisionName || translatedRole
+        : activeGroupLabel;
 
   const renderSidebarNav = (isMobileDrawer = false) => {
     const isCompact = !isMobileDrawer && sidebarCollapsed;
@@ -1326,75 +1395,54 @@ function SopBrainApp() {
         </div>
       </aside>
 
-      {/* Mobile Slide-Over Sidebar Drawer */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-50 lg:hidden flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('menu.openMenu')}
-        >
-          <div
-            className="fixed inset-0 bg-[var(--overlay-bg)] dark:bg-black/65"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-[linear-gradient(180deg,#042F42_0%,#074659_55%,#0C6672_100%)] dark:bg-[linear-gradient(180deg,#0F141B_0%,#0D1218_100%)] text-white border-r border-[#5EEAD4]/15 dark:border-[#232D3B] flex flex-col h-full">
-            <div className="h-16 px-4 border-b border-white/[0.1] dark:border-[#232D3B] flex items-center justify-between gap-2">
-              <BrandLogo size="sm" variant="onDark" accentScheme="tosca" />
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label={t('common.close')}
-                className="p-2 rounded-[8px] text-[#9BCACA] dark:text-[#94A3B8] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {renderSidebarNav(true)}
-            <div className="border-t border-white/[0.1] dark:border-[#232D3B] p-3">
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="w-full h-10 inline-flex items-center justify-center gap-2 text-xs font-semibold text-white bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] dark:bg-[#1A222D] dark:hover:bg-[#222C3A] dark:border-[#232D3B] rounded-[8px] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{t('menu.signOut')}</span>
-              </button>
-            </div>
-          </aside>
-        </div>
-      )}
-
       {/* Right Shell: Sticky Header + Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header (64px) */}
-        <header className="h-16 sticky top-0 z-20 bg-[var(--surface)] border-b border-[var(--border)] px-4 sm:px-6 flex items-center justify-between gap-3">
-          {/* Left: Mobile Trigger + Breadcrumb */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden inline-flex items-center justify-center w-9 h-9 text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] rounded-lg cursor-pointer shrink-0"
-              aria-label={t('menu.openMenu')}
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+        {/* Native Mobile PWA Top App Bar (< lg) */}
+        <MobileTopBar
+          title={activePageLabel}
+          subtitle={mobileHeaderSubtitle}
+          totalNotifCount={totalNotifCount}
+          notifUrgency={pendingSummary?.highestUrgency}
+          userInitials={getUserInitials(user.displayName)}
+          userName={user.displayName}
+          onLogoClick={() => {
+            if (canViewMenu('dashboard')) {
+              setActiveView('dashboard');
+            } else {
+              setMobileMenuOpen(true);
+            }
+          }}
+          onOpenNotifications={() => {
+            setMobileAccountOpen(false);
+            setMobileMenuOpen(false);
+            setMobileNotifOpen(true);
+          }}
+          onOpenAccount={() => {
+            setMobileNotifOpen(false);
+            setMobileMenuOpen(false);
+            setMobileAccountOpen(true);
+          }}
+        />
 
+        {/* Desktop Top Header (64px, lg+) */}
+        <header className="hidden lg:flex h-16 sticky top-0 z-20 bg-[var(--surface)] border-b border-[var(--border)] px-6 items-center justify-between gap-3">
+          {/* Left: Breadcrumb */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <nav
               aria-label="Breadcrumb"
-              className="flex items-center gap-1.5 text-xs sm:text-sm min-w-0"
+              className="flex items-center gap-1.5 text-sm min-w-0"
             >
-              <span className="hidden md:inline text-[var(--text-muted)] whitespace-nowrap shrink-0">
+              <span className="text-[var(--text-muted)] whitespace-nowrap shrink-0">
                 {activeGroupLabel}
               </span>
-              <ChevronRight className="hidden md:inline w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span className="font-display font-semibold text-[var(--text)] truncate">
                 {activePageLabel}
               </span>
               {activeErpSubLabel && (
                 <>
-                  <ChevronRight className="hidden sm:inline w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                  <span className="hidden sm:inline text-xs font-medium text-[var(--text-muted)] truncate">
+                  <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span className="text-xs font-medium text-[var(--text-muted)] truncate">
                     {activeErpSubLabel}
                   </span>
                 </>
@@ -1576,6 +1624,10 @@ function SopBrainApp() {
                     </p>
                   </div>
                   <div className="p-1.5 space-y-0.5">
+                    <PWAInstallButton
+                      variant="menu-item"
+                      onActionComplete={() => setProfileMenuOpen(false)}
+                    />
                     {!isBootstrapAdminEmail(user.email) && (
                       <button
                         type="button"
@@ -1705,8 +1757,14 @@ function SopBrainApp() {
           </div>
         )}
 
-        {/* Main Content Area */}
-        <main className="flex-1 min-w-0">
+        {/* Main Content Area — clear fixed mobile bottom tab bar except full-height chat */}
+        <main
+          className={`flex-1 min-w-0 ${
+            activeView === 'chat'
+              ? ''
+              : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-0'
+          }`}
+        >
           {!isActiveViewPermitted ? (
             <AccessDeniedView
               menuLabel={activePageLabel}
@@ -1995,6 +2053,175 @@ function SopBrainApp() {
           )}
         </main>
       </div>
+
+      {/* Native Mobile Bottom Navigation Bar (< lg) */}
+      <MobileBottomNav
+        tabs={mobileBottomTabs}
+        activeView={activeView}
+        isMoreActive={isMoreTabActive}
+        moreBadgeCount={moreTabBadgeCount}
+        onSelectTab={(viewId) => {
+          setMobileMenuOpen(false);
+          setMobileNotifOpen(false);
+          setMobileAccountOpen(false);
+          setActiveView(viewId as ActiveView);
+        }}
+        onOpenMore={() => {
+          setMobileNotifOpen(false);
+          setMobileAccountOpen(false);
+          setMobileMenuOpen((v) => !v);
+        }}
+      />
+
+      {/* Native Mobile App Menu Bottom Sheet (< lg) */}
+      <MobileAppMenuSheet
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        activeView={activeView}
+        activeErpModule={activeErpModule}
+        allItems={allMobileNavItems}
+        erpSubItems={erpSubItems}
+        onSelectView={(viewId) => {
+          setActiveView(viewId as ActiveView);
+        }}
+        onSelectErpModule={(mod) => {
+          setActiveErpModule(mod);
+          setActiveView('erp-stock');
+        }}
+      />
+
+      {/* Native Mobile Account & Preferences Bottom Sheet (< lg) */}
+      <MobileAccountSheet
+        open={mobileAccountOpen}
+        onClose={() => setMobileAccountOpen(false)}
+        userInitials={getUserInitials(user.displayName)}
+        displayName={user.displayName}
+        roleLabel={translatedRole}
+        divisionLabel={user.divisionName || t('common.general')}
+        canChangePassword={!isBootstrapAdminEmail(user.email)}
+        onChangePassword={() => {
+          setPwError(null);
+          setPwSuccess(null);
+          setPwCurrent('');
+          setPwNext('');
+          setPwConfirm('');
+          setPwModalOpen(true);
+        }}
+        onSignOut={handleSignOut}
+      />
+
+      {/* Native Mobile Notifications Bottom Sheet (< lg) */}
+      <MobileBottomSheet
+        open={mobileNotifOpen}
+        onClose={() => setMobileNotifOpen(false)}
+        title={t('menu.notifications')}
+        subtitle={
+          totalNotifCount > 0
+            ? tr(
+                `${formatBadgeCount(totalNotifCount)} item perlu perhatian Anda`,
+                `${formatBadgeCount(totalNotifCount)} items need your attention`,
+                `${formatBadgeCount(totalNotifCount)}件の通知があります`
+              )
+            : t('menu.noNotifications')
+        }
+      >
+        <div className="divide-y divide-[var(--border)]">
+          <HeaderPendingDropdownSection
+            summary={pendingSummary}
+            loading={pendingLoading}
+            error={pendingError}
+            onSelectRule={handleSelectPendingRule}
+            onRetry={() => void refreshPending(true)}
+          />
+          {totalNotifCount === 0 &&
+          !pendingLoading &&
+          !pendingError &&
+          (!pendingSummary ||
+            !Array.isArray(pendingSummary.allowedRuleIds) ||
+            pendingSummary.allowedRuleIds.length === 0) ? (
+            <div className="px-5 py-8 text-center text-xs text-[var(--text-muted)]">
+              {t('menu.noNotifications')}
+            </div>
+          ) : (
+            <>
+              {activeReminders.map((mtg) => (
+                <button
+                  key={mtg.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMeetingId(mtg.id);
+                    setActiveView('meetings');
+                    setMobileNotifOpen(false);
+                  }}
+                  className="w-full text-left px-5 py-3.5 active:bg-[var(--surface-2)] transition-colors flex items-start gap-3 cursor-pointer"
+                >
+                  <BellRing className="w-4 h-4 text-[var(--warning)] shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[var(--text)] truncate">{mtg.title}</p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono tabular-nums">
+                      {mtg.startTime}–{mtg.endTime}
+                      {mtg.location ? ` · ${mtg.location}` : ''}
+                    </p>
+                  </div>
+                </button>
+              ))}
+              {urgentMaintenanceCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('assets');
+                    setMobileNotifOpen(false);
+                  }}
+                  className="w-full text-left px-5 py-3.5 active:bg-[var(--surface-2)] transition-colors flex items-start gap-3 cursor-pointer"
+                >
+                  <Wrench className="w-4 h-4 text-[var(--danger)] shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[var(--text)]">
+                      {t('menu.urgentMaintenance')}
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      {t('dashboard.kpi.urgentCount', { count: urgentMaintenanceCount })}
+                    </p>
+                  </div>
+                </button>
+              )}
+              {unreadSpecialNotifs.slice(0, 6).map((sn) => (
+                <button
+                  key={sn.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveView('notifications');
+                    setMobileNotifOpen(false);
+                  }}
+                  className="w-full text-left px-5 py-3.5 active:bg-[var(--surface-2)] transition-colors flex items-start gap-3 cursor-pointer"
+                >
+                  <Bell className="w-4 h-4 text-[var(--accent-text)] shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[var(--text)] truncate">{sn.title}</p>
+                    <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                      {sn.recipientName} · {sn.senderName}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+        <div className="p-4 border-t border-[var(--border)] bg-[var(--surface-2)]/50">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('notifications');
+              setMobileNotifOpen(false);
+            }}
+            className="w-full h-11 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:scale-[0.99] transition-all cursor-pointer"
+          >
+            {t('menu.openNotificationCenter')}
+          </button>
+        </div>
+      </MobileBottomSheet>
+
+      <OfflineIndicator />
 
       {pendingToastVisible && pendingSummary && pendingSummary.totalCount > 0 && (
         <PendingSummaryToast

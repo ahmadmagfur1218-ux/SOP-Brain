@@ -46,14 +46,17 @@ function applyThemeToDocument(mode: ThemeMode, animate = false): void {
       themeTransitionTimer = null;
     }, 220);
   }
+  const themeColorMeta = document.getElementById('nara-theme-color');
   if (mode === 'dark') {
     root.classList.add('dark');
     root.style.colorScheme = 'dark';
-    root.style.backgroundColor = '#131316';
+    root.style.backgroundColor = '#0C1015';
+    if (themeColorMeta) themeColorMeta.setAttribute('content', '#0C1015');
   } else {
     root.classList.remove('dark');
     root.style.colorScheme = 'light';
-    root.style.backgroundColor = '#E3E5E8';
+    root.style.backgroundColor = '#F2F6F6';
+    if (themeColorMeta) themeColorMeta.setAttribute('content', '#F2F6F6');
   }
 }
 

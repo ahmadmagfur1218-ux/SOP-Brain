@@ -122,7 +122,9 @@ interface VisualIntentMeta {
   visualPageNumbers: number[];
 }
 
-function formatChatErrorMessage(raw: string): string {
+type TrFn = (idText: string, enText: string, jaText?: string) => string;
+
+function formatChatErrorMessage(raw: string, tr: TrFn): string {
   const trimmed = (raw || '').trim();
   const upper = trimmed.toUpperCase();
   if (
@@ -131,24 +133,42 @@ function formatChatErrorMessage(raw: string): string {
     upper.includes('HIGH DEMAND') ||
     upper.includes('OVERLOADED')
   ) {
-    return 'Server AI Gemini sedang mengalami lonjakan trafik sementara (503). Silakan klik "Coba Kirim Ulang" beberapa detik lagi.';
+    return tr(
+      'Server AI sedang mengalami lonjakan trafik sementara (503). Silakan klik "Coba Kirim Ulang" beberapa detik lagi.',
+      'The AI service is experiencing temporary high traffic (503). Please click "Retry" in a few seconds.',
+      'AIサーバーが一時的に混雑しています（503）。数秒後に「再送信」をクリックしてください。'
+    );
   }
   if (upper.includes('429') || upper.includes('RESOURCE_EXHAUSTED')) {
-    return 'Kuota permintaan AI sedang penuh (429). Silakan tunggu beberapa detik lalu coba kirim ulang.';
+    return tr(
+      'Kuota permintaan AI sedang penuh (429). Silakan tunggu beberapa detik lalu coba kirim ulang.',
+      'AI request quota is temporarily full (429). Please wait a few seconds and retry.',
+      'AIリクエストの上限に達しました（429）。数秒待ってから再送信してください。'
+    );
   }
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const parsed = JSON.parse(trimmed) as { error?: { message?: string }; message?: string };
       const inner = parsed?.error?.message || parsed?.message;
       if (typeof inner === 'string' && inner.trim()) {
-        return formatChatErrorMessage(inner);
+        return formatChatErrorMessage(inner, tr);
       }
     } catch {
-      // Fallback to generic message if raw JSON cannot be parsed cleanly
-      return 'Terjadi gangguan sementara pada layanan AI. Silakan coba kirim ulang.';
+      return tr(
+        'Terjadi gangguan sementara pada layanan AI. Silakan coba kirim ulang.',
+        'A temporary issue occurred with the AI service. Please try again.',
+        'AIサービスで一時的なエラーが発生しました。もう一度お試しください。'
+      );
     }
   }
-  return trimmed || 'Terjadi kesalahan saat mengirim pertanyaan.';
+  return (
+    trimmed ||
+    tr(
+      'Terjadi kesalahan saat mengirim pertanyaan.',
+      'An error occurred while sending your question.',
+      '質問の送信中にエラーが発生しました。'
+    )
+  );
 }
 
 interface ReferencedPdfVisual {
@@ -607,6 +627,7 @@ const PaginatedChatTable: React.FC<{
   headers: string[];
   rows: string[][];
 }> = ({ headers, rows }) => {
+  const { tr } = useI18n();
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
 
@@ -701,15 +722,16 @@ const PaginatedChatTable: React.FC<{
       {showPaginationBar && (
         <div className="px-3.5 py-2.5 border-t border-[var(--border)] bg-[var(--surface-2)]/45 dark:bg-[#10242B] flex flex-wrap items-center justify-between gap-2.5 text-xs text-[var(--text-muted)]">
           <div className="font-mono tabular-nums text-[11.5px]">
-            Menampilkan{' '}
+            {tr('Menampilkan', 'Showing', '表示中')}{' '}
             <strong className="text-[var(--text)] font-semibold">
               {displayStart}–{displayEnd}
             </strong>{' '}
-            dari{' '}
-            <strong className="text-[var(--text)] font-semibold">{totalRows}</strong> baris
+            {tr('dari', 'of', '/')}{' '}
+            <strong className="text-[var(--text)] font-semibold">{totalRows}</strong>{' '}
+            {tr('baris', 'rows', '行')}
             {totalPages > 1 && (
               <span className="ml-1.5 text-[var(--text-muted)]/80">
-                · Hal. {safePage}/{totalPages}
+                · {tr('Hal.', 'Page', 'ページ')} {safePage}/{totalPages}
               </span>
             )}
           </div>
@@ -717,7 +739,7 @@ const PaginatedChatTable: React.FC<{
           <div className="flex flex-wrap items-center gap-2 ml-auto">
             <div
               role="group"
-              aria-label="Jumlah baris per halaman"
+              aria-label={tr('Jumlah baris per halaman', 'Rows per page', '1ページあたりの行数')}
               className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg)] border border-[var(--border)]"
             >
               {CHAT_TABLE_PAGE_SIZES.map((sz) => {
@@ -741,7 +763,7 @@ const PaginatedChatTable: React.FC<{
                 );
               })}
               <span className="px-1.5 text-[10.5px] text-[var(--text-muted)] select-none">
-                / hal
+                {tr('/ hal', '/ page', '/頁')}
               </span>
             </div>
 
@@ -751,7 +773,7 @@ const PaginatedChatTable: React.FC<{
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  aria-label="Halaman sebelumnya"
+                  aria-label={tr('Halaman sebelumnya', 'Previous page', '前のページ')}
                   className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -786,7 +808,7 @@ const PaginatedChatTable: React.FC<{
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  aria-label="Halaman berikutnya"
+                  aria-label={tr('Halaman berikutnya', 'Next page', '次のページ')}
                   className="inline-flex items-center justify-center w-7 h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed transition-colors"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -806,11 +828,13 @@ function renderFormattedAnswer(
     msgKey?: string;
     copiedCodeKey?: string | null;
     onCopyCode?: (codeKey: string, codeText: string) => void;
+    tr?: TrFn;
   }
 ): React.ReactNode {
   const lines = text.split('\n');
   const blocks: React.ReactNode[] = [];
   const msgKey = options?.msgKey || 'ans';
+  const trFn: TrFn = options?.tr ?? ((idText) => idText);
 
   let i = 0;
   while (i < lines.length) {
@@ -844,7 +868,9 @@ function renderFormattedAnswer(
           className="my-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/70 dark:bg-[#0D1E24] overflow-hidden"
         >
           <div className="px-3.5 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-            <span className="font-mono text-[11px]">{lang || 'teks'}</span>
+            <span className="font-mono text-[11px]">
+              {lang || trFn('teks', 'text', 'テキスト')}
+            </span>
             {options?.onCopyCode && (
               <button
                 type="button"
@@ -856,7 +882,11 @@ function renderFormattedAnswer(
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{isCodeCopied ? 'Tersalin' : 'Salin kode'}</span>
+                <span>
+                  {isCodeCopied
+                    ? trFn('Tersalin', 'Copied', 'コピー済み')
+                    : trFn('Salin kode', 'Copy code', 'コードをコピー')}
+                </span>
               </button>
             )}
           </div>
@@ -1036,7 +1066,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
   onConsumePendingQuestion,
 }) => {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { locale, localeTag, t, tr } = useI18n();
   const appDark = theme === 'dark';
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
@@ -1082,9 +1112,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
-  const [streamingStatusText, setStreamingStatusText] = useState<string>(
-    'Menyiapkan jawaban AI...'
-  );
+  const [streamingStatusText, setStreamingStatusText] = useState<string>('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const sessionMenuRef = useRef<HTMLDivElement>(null);
@@ -1142,7 +1170,12 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         }
       })
       .catch((err) => {
-        if (active) setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat riwayat chat.');
+        if (active)
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : tr('Gagal memuat riwayat chat.', 'Failed to load chat history.', 'チャット履歴の読み込みに失敗しました。')
+          );
       })
       .finally(() => {
         if (active) setLoadingSessions(false);
@@ -1168,7 +1201,12 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         if (active) setMessages(list);
       })
       .catch((err) => {
-        if (active) setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat pesan.');
+        if (active)
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : tr('Gagal memuat pesan.', 'Failed to load messages.', 'メッセージの読み込みに失敗しました。')
+          );
       });
     return () => {
       active = false;
@@ -1257,7 +1295,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       setMessages((prev) => [...prev, optimisticUserMsg, optimisticBotMsg]);
     }
     setStreamingMsgId(tempBotId);
-    setStreamingStatusText('Menyiapkan konteks & data...');
+    setStreamingStatusText(
+      tr(
+        'Menyiapkan konteks & data...',
+        'Preparing context & data...',
+        'コンテキストとデータを準備しています...'
+      )
+    );
 
     try {
       const visualCatalog: SopVisualCatalogEntry[] = sops.map((sop) => ({
@@ -1318,10 +1362,15 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
             })),
             divisions,
             visualCatalog,
+            locale,
           }),
         },
         {
-          fallbackError: 'Gagal mendapatkan jawaban AI.',
+          fallbackError: tr(
+            'Gagal mendapatkan jawaban AI.',
+            'Failed to get AI response.',
+            'AI回答の取得に失敗しました。'
+          ),
           onStatus: (statusText) => {
             setStreamingStatusText(statusText);
           },
@@ -1333,9 +1382,10 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         }
       );
 
+      const conflictHeading = tr('Catatan Konflik SOP:', 'SOP Conflict Note:', 'SOP競合に関する注記:');
       const assistantContent =
         ragData.hasConflict && ragData.conflictSummary
-          ? `${ragData.answerMarkdown}\n\n**Catatan Konflik SOP:** ${ragData.conflictSummary}`
+          ? `${ragData.answerMarkdown}\n\n**${conflictHeading}** ${ragData.conflictSummary}`
           : ragData.answerMarkdown;
 
       const resolvedVisualMeta: VisualIntentMeta = {
@@ -1465,8 +1515,14 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       setStreamingMsgId(null);
       setMessages((prev) => prev.filter((m) => m.id !== tempBotId && m.id !== tempUserId));
       const rawMessage =
-        err instanceof Error ? err.message : 'Terjadi kesalahan saat mengirim pertanyaan.';
-      setErrorMsg(formatChatErrorMessage(rawMessage));
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Terjadi kesalahan saat mengirim pertanyaan.',
+              'An error occurred while sending your question.',
+              '質問の送信中にエラーが発生しました。'
+            );
+      setErrorMsg(formatChatErrorMessage(rawMessage, tr));
       setLastFailedPrompt(questionText);
     } finally {
       setSending(false);
@@ -1532,7 +1588,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal mengubah status pin percakapan.'
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal mengubah status pin percakapan.',
+              'Failed to update conversation pin status.',
+              '会話のピン留め状態の更新に失敗しました。'
+            )
       );
     } finally {
       setSavingSessionId(null);
@@ -1575,7 +1637,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       handleCancelRenameSession();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal mengganti nama percakapan.'
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal mengganti nama percakapan.',
+              'Failed to rename conversation.',
+              '会話名の変更に失敗しました。'
+            )
       );
     } finally {
       setSavingSessionId(null);
@@ -1601,7 +1669,15 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         return remaining;
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus riwayat percakapan.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal menghapus riwayat percakapan.',
+              'Failed to delete conversation history.',
+              '会話履歴の削除に失敗しました。'
+            )
+      );
     } finally {
       setDeletingSessionId(null);
       setConfirmDeleteSession(null);
@@ -1691,7 +1767,15 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         setNoteEditorMsgId(null);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan umpan balik.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal menyimpan umpan balik.',
+              'Failed to save feedback.',
+              'フィードバックの保存に失敗しました。'
+            )
+      );
     } finally {
       setSavingFeedback(false);
     }
@@ -1722,7 +1806,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       );
       setNoteEditorMsgId(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan catatan evaluasi.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr('Gagal menyimpan catatan evaluasi.', 'Failed to save evaluation note.', '評価メモの保存に失敗しました。')
+      );
     } finally {
       setSavingFeedback(false);
     }
@@ -1761,7 +1849,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
     try {
       synth.cancel();
       const utterance = new SpeechSynthesisUtterance(plainText);
-      utterance.lang = 'id-ID';
+      utterance.lang = localeTag;
       utterance.rate = 1.02;
       utterance.onend = () => {
         setSpeakingMsgId((curr) => (curr === msg.id ? null : curr));
@@ -1815,21 +1903,26 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
     const hasPairedAnswer =
       nextMsg && nextMsg.role === 'assistant' && nextMsg.id !== streamingMsgId && nextMsg.content.trim();
 
+    const sopSourceLabel = tr('Sumber SOP', 'SOP Sources', 'SOP出典');
+    const questionLabel = tr('Pertanyaan', 'Question', '質問');
+    const answerLabel = tr('Jawaban NARA AI', 'NARA AI Answer', 'NARA AI回答');
+    const shareTitle = tr('Tanya Jawab NARA AI', 'NARA AI Q&A', 'NARA AI Q&A');
+
     const citationLine =
       hasPairedAnswer && nextMsg.citations && nextMsg.citations.length > 0
-        ? `\n\nSumber SOP: ${nextMsg.citations
+        ? `\n\n${sopSourceLabel}: ${nextMsg.citations
             .map((c) => `${c.docNumber} v${c.version} (${c.title})`)
             .join('; ')}`
         : '';
 
     const sharePayload = hasPairedAnswer
-      ? `Pertanyaan:\n${msg.content}\n\nJawaban NARA AI:\n${nextMsg.content}${citationLine}`
+      ? `${questionLabel}:\n${msg.content}\n\n${answerLabel}:\n${nextMsg.content}${citationLine}`
       : msg.content;
 
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
-          title: 'Tanya Jawab NARA AI',
+          title: shareTitle,
           text: sharePayload,
         });
         setSharedMsgId(msg.id);
@@ -1851,13 +1944,18 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
 
   const handleShareAssistantMessage = async (msg: ChatMessage, msgIndex: number) => {
     const prevMsg = msgIndex > 0 ? messages[msgIndex - 1] : null;
+    const sopSourceLabel = tr('Sumber SOP', 'SOP Sources', 'SOP出典');
+    const questionLabel = tr('Pertanyaan', 'Question', '質問');
+    const answerLabel = tr('Jawaban NARA AI', 'NARA AI Answer', 'NARA AI回答');
+    const shareTitle = tr('Tanya Jawab NARA AI', 'NARA AI Q&A', 'NARA AI Q&A');
+
     const questionPrefix =
       prevMsg && prevMsg.role === 'user' && prevMsg.content.trim()
-        ? `Pertanyaan:\n${prevMsg.content}\n\nJawaban NARA AI:\n`
+        ? `${questionLabel}:\n${prevMsg.content}\n\n${answerLabel}:\n`
         : '';
     const citationLine =
       msg.citations && msg.citations.length > 0
-        ? `\n\nSumber SOP: ${msg.citations
+        ? `\n\n${sopSourceLabel}: ${msg.citations
             .map((c) => `${c.docNumber} v${c.version} (${c.title})`)
             .join('; ')}`
         : '';
@@ -1866,7 +1964,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
-          title: 'Tanya Jawab NARA AI',
+          title: shareTitle,
           text: sharePayload,
         });
         setSharedMsgId(msg.id);
@@ -1934,7 +2032,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       const fallbackSource =
         msg.citations && msg.citations.length > 0
           ? msg.citations[0].docNumber
-          : 'ERP Live / Analisa AI';
+          : tr('ERP Live / Analisa AI', 'ERP Live / AI Analysis', 'ERPライブ / AI分析');
 
       let spec = extractChartSpecFromAnswer(
         msg.content,
@@ -2050,7 +2148,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       const diagramUrl =
         hasSopCitations || userAskedDiagram || explicitlyAskedSopVisual
           ? renderSopAnswerToImage({
-              question: prevUserMsg || 'Ringkasan Jawaban SOP',
+              question: prevUserMsg || tr('Ringkasan Jawaban SOP', 'SOP Answer Summary', 'SOP回答サマリー'),
               content: msg.content,
               citations: msg.citations,
               hasConflict: msg.hasConflict,
@@ -2091,34 +2189,55 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
 
   const assetQuickPrompts = [
     {
-      label: 'Grafik Tren Keuangan Bulanan',
-      question:
+      label: tr(
+        'Grafik Tren Keuangan Bulanan',
+        'Monthly Financial Trend Chart',
+        '月次財務トレンドグラフ'
+      ),
+      question: tr(
         'Tampilkan rekap bulanan Pendapatan, HPP, dan Laba Bersih mulai Maret 2026 dalam bentuk tabel untuk bahan presentasi diagram.',
+        'Show a monthly summary of Revenue, COGS, and Net Profit starting March 2026 in a table for a presentation chart.',
+        '2026年3月以降の月次売上、売上原価、純利益の集計をプレゼン用グラフの表形式で表示してください。'
+      ),
     },
     {
-      label: 'Diagram Piutang Terbesar',
-      question:
+      label: tr(
+        'Diagram Piutang Terbesar',
+        'Top Receivables Chart',
+        '売掛金上位チャート'
+      ),
+      question: tr(
         'Buatkan tabel top 10 customer dengan sisa piutang terbesar saat ini dari ERP untuk disajikan sebagai diagram presentasi.',
+        'Create a table of the top 10 customers with the largest outstanding receivables from ERP to present as a chart.',
+        'ERPから現在の未回収売掛金残高が最も大きい上位10社の顧客を表にまとめ、プレゼン用グラフにしてください。'
+      ),
     },
     {
-      label: 'Rekap Nilai Buku Aset Tetap',
-      question:
+      label: tr(
+        'Rekap Nilai Buku Aset Tetap',
+        'Fixed Asset Book Value Summary',
+        '固定資産簿価サマリー'
+      ),
+      question: tr(
         'Ringkas nilai perolehan dan sisa nilai buku aset tetap perusahaan per kategori dalam tabel untuk presentasi grafik.',
+        'Summarize company fixed asset acquisition cost and remaining book value by category in a table for a presentation chart.',
+        '企業の固定資産の取得価額と残存簿価をカテゴリ別に表へまとめ、グラフプレゼン用に整理してください。'
+      ),
     },
   ];
 
   return (
-    <div className="h-[calc(100dvh-4rem)] flex flex-col lg:flex-row bg-[var(--bg)] text-[var(--text)]">
+    <div className="h-[calc(100dvh-3.5rem-3.75rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-4rem)] flex flex-col lg:flex-row bg-[var(--bg)] text-[var(--text)]">
       {/* Left Conversation History (Matches Global Page Canvas) */}
       <aside className="lg:w-72 border-b lg:border-b-0 lg:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col shrink-0">
-        <div className="px-4 py-3 lg:p-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
+        <div className="px-3.5 py-2 lg:p-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setHistoryOpenMobile((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-left lg:pointer-events-none cursor-pointer"
+            className="min-h-[38px] lg:min-h-0 inline-flex items-center gap-1.5 text-left lg:pointer-events-none cursor-pointer"
           >
-            <h2 className="font-display text-sm font-semibold text-[var(--text)]">
-              Riwayat Tanya SOP
+            <h2 className="font-display text-[13px] lg:text-sm font-semibold text-[var(--text)]">
+              {tr('Riwayat Tanya AI', 'Ask AI History', 'AI質問履歴')}
             </h2>
             <span className="lg:hidden font-mono text-xs text-[var(--text-muted)] tabular-nums">
               ({sessions.length})
@@ -2134,10 +2253,10 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
           <button
             type="button"
             onClick={handleNewChat}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-[8px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[38px] lg:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-xl lg:rounded-[8px] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span>Tanya Baru</span>
+            <span>{tr('Tanya Baru', 'New Chat', '新しい質問')}</span>
           </button>
         </div>
         <div
@@ -2145,7 +2264,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
             if (openSessionMenu) setOpenSessionMenu(null);
           }}
           className={`${
-            historyOpenMobile ? 'block max-h-56' : 'hidden'
+            historyOpenMobile ? 'block max-h-60 shadow-inner' : 'hidden'
           } lg:block lg:flex-1 overflow-y-auto p-2 space-y-0.5`}
         >
           {loadingSessions ? (
@@ -2155,7 +2274,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
             </div>
           ) : sessions.length === 0 ? (
             <p className="p-2 text-xs text-[var(--text-muted)]">
-              Belum ada percakapan. Mulai ajukan pertanyaan pertama Anda di bawah ini.
+              {tr(
+                'Belum ada percakapan. Mulai ajukan pertanyaan pertama Anda di bawah ini.',
+                'No conversations yet. Start by asking your first question below.',
+                'まだ会話履歴はありません。下の入力欄から最初の質問を始めてください。'
+              )}
             </p>
           ) : (
             sessions.map((s) => {
@@ -2194,14 +2317,14 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                         }}
                         maxLength={200}
                         disabled={isBusy}
-                        aria-label="Nama baru percakapan"
+                        aria-label={tr('Nama baru percakapan', 'New conversation title', '新しい会話タイトル')}
                         className="flex-1 min-w-0 px-2 py-1 text-xs rounded-md border border-[var(--accent)] bg-[var(--input-bg)] text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                       <button
                         type="submit"
                         disabled={isBusy || !renameSessionDraft.trim()}
-                        title="Simpan nama"
-                        aria-label="Simpan nama"
+                        title={tr('Simpan nama', 'Save name', '名前を保存')}
+                        aria-label={tr('Simpan nama', 'Save name', '名前を保存')}
                         className="p-1 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-40"
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -2210,8 +2333,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                         type="button"
                         disabled={isBusy}
                         onClick={handleCancelRenameSession}
-                        title="Batal"
-                        aria-label="Batal"
+                        title={tr('Batal', 'Cancel', 'キャンセル')}
+                        aria-label={tr('Batal', 'Cancel', 'キャンセル')}
                         className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] rounded transition-colors shrink-0 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -2234,7 +2357,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                       <div className="flex items-center gap-0.5 shrink-0">
                         {s.isPinned && (
                           <span
-                            title="Disematkan"
+                            title={tr('Disematkan', 'Pinned', 'ピン留め済み')}
                             className={`p-0.5 ${
                               isActive
                                 ? 'text-[var(--accent-text)]'
@@ -2249,8 +2372,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                           data-session-menu-trigger="true"
                           disabled={isBusy}
                           onClick={(ev) => handleOpenSessionMenu(ev, s.id)}
-                          title="Opsi percakapan"
-                          aria-label="Opsi percakapan"
+                          title={tr('Opsi percakapan', 'Conversation options', '会話オプション')}
+                          aria-label={tr('Opsi percakapan', 'Conversation options', '会話オプション')}
                           aria-haspopup="menu"
                           aria-expanded={isMenuOpen}
                           className={`p-1 rounded-md transition-all shrink-0 cursor-pointer ${
@@ -2285,7 +2408,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
               <div
                 ref={sessionMenuRef}
                 role="menu"
-                aria-label="Aksi percakapan"
+                aria-label={tr('Aksi percakapan', 'Conversation actions', '会話アクション')}
                 style={{ top: openSessionMenu.top, left: openSessionMenu.left }}
                 className="fixed z-50 w-48 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--modal-shadow)] p-1.5 text-xs"
               >
@@ -2302,7 +2425,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                     ) : (
                       <Pin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                     )}
-                    <span>{isPinned ? 'Unpin' : 'Pin'}</span>
+                    <span>
+                      {isPinned
+                        ? tr('Lepas Pin', 'Unpin', 'ピン解除')
+                        : tr('Sematkan', 'Pin', 'ピン留め')}
+                    </span>
                   </span>
                   <span className="text-[10px] font-mono text-[var(--text-subtle)]">
                     P
@@ -2317,7 +2444,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                 >
                   <span className="inline-flex items-center gap-2.5">
                     <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                    <span>Rename</span>
+                    <span>{tr('Ubah Nama', 'Rename', '名前を変更')}</span>
                   </span>
                   <span className="text-[10px] font-mono text-[var(--text-subtle)]">
                     R
@@ -2335,7 +2462,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                   className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[6px] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
+                  <span>{tr('Hapus', 'Delete', '削除')}</span>
                 </button>
               </div>
             );
@@ -2348,14 +2475,14 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         <div className="bg-[var(--surface)] dark:bg-[var(--bg)] border-b border-[var(--border)]/70 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
             <ImageIcon className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-            <span>Sajian Jawaban AI</span>
+            <span>{tr('Sajian Jawaban AI', 'AI Answer Display', 'AI回答の表示形式')}</span>
           </div>
           <div className="flex items-center gap-1 p-0.5 bg-[var(--surface-2)]/70 dark:bg-[var(--surface)] border border-[var(--border)] rounded-[8px]">
             {(
               [
-                { id: 'auto', label: 'Sesuai Alur' },
-                { id: 'text_and_image', label: 'Selalu Gambar' },
-                { id: 'text_only', label: 'Teks Saja' },
+                { id: 'auto', label: tr('Sesuai Alur', 'Auto', '自動') },
+                { id: 'text_and_image', label: tr('Selalu Gambar', 'Always Visual', '常にビジュアル') },
+                { id: 'text_only', label: tr('Teks Saja', 'Text Only', 'テキストのみ') },
               ] as { id: AnswerDisplayFormat; label: string }[]
             ).map((opt) => (
               <button
@@ -2393,7 +2520,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                 {/* Quick Prompts for Presentation Charts & Live Data */}
                 <div className="space-y-3">
                   <span className="block text-xs font-semibold text-[var(--text-muted)]">
-                    Contoh Pertanyaan Bahan Presentasi &amp; Grafik Langsung
+                    {tr(
+                      'Contoh Pertanyaan Bahan Presentasi & Grafik Langsung',
+                      'Sample Prompts for Presentation Slides & Live Charts',
+                      'プレゼン資料・ライブグラフ用プロンプト例'
+                    )}
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {assetQuickPrompts.map((item) => (
@@ -2418,7 +2549,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                 <div className="space-y-3 pt-4 border-t border-[var(--border)]/70">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[var(--text-muted)]">
-                      Saran Pertanyaan Populer per Divisi
+                      {tr(
+                        'Saran Pertanyaan Populer per Divisi',
+                        'Popular Suggested Questions by Division',
+                        '部門別のよくある質問'
+                      )}
                     </span>
                     <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg)] dark:bg-[var(--surface)] border border-[var(--border)] rounded-lg">
                       <button
@@ -2430,7 +2565,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                             : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                         }`}
                       >
-                        Semua Divisi
+                        {tr('Semua Divisi', 'All Divisions', '全部門')}
                       </button>
                       {divisions.map((div) => (
                         <button
@@ -2472,7 +2607,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                     </div>
                   ) : (
                     <p className="text-xs text-[var(--text-muted)]">
-                      Ketik pertanyaan Anda di bawah untuk memulai pencarian SOP atau data ERP.
+                      {tr(
+                        'Ketik pertanyaan Anda di bawah untuk memulai pencarian SOP atau data ERP.',
+                        'Type your question below to start searching SOPs or ERP data.',
+                        '下の入力欄に質問を入力してSOPやERPデータの検索を開始してください。'
+                      )}
                     </p>
                   )}
                 </div>
@@ -2500,12 +2639,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                               void handleSubmitEditedUserMessage();
                             }
                           }}
-                          aria-label="Edit pertanyaan"
+                          aria-label={tr('Edit pertanyaan', 'Edit question', '質問を編集')}
                           className="w-full px-3.5 py-2.5 text-[15px] leading-relaxed bg-[var(--input-bg)] text-[var(--text)] border border-[var(--border)] rounded-xl focus:outline-none focus:border-[var(--accent)] resize-y"
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs text-[var(--text-muted)]">
-                            Enter untuk kirim ulang · Esc untuk batal
+                            {tr(
+                              'Enter untuk kirim ulang · Esc untuk batal',
+                              'Press Enter to resend · Esc to cancel',
+                              'Enterで再送信 · Escでキャンセル'
+                            )}
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -2513,7 +2656,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                               onClick={handleCancelEditUserMessage}
                               className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              Batal
+                              {tr('Batal', 'Cancel', 'キャンセル')}
                             </button>
                             <button
                               type="button"
@@ -2522,7 +2665,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Send className="w-3.5 h-3.5" />
-                              <span>Kirim Ulang</span>
+                              <span>{tr('Kirim Ulang', 'Resend', '再送信')}</span>
                             </button>
                           </div>
                         </div>
@@ -2535,14 +2678,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                         <div className="flex items-center justify-end gap-0.5 pr-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100 transition-opacity duration-150">
                           {(copiedMsgId === msg.id || sharedMsgId === msg.id) && (
                             <span className="text-[11px] text-[var(--accent-text)] mr-1">
-                              {copiedMsgId === msg.id ? 'Tersalin' : 'Siap dibagikan'}
+                              {copiedMsgId === msg.id
+                                ? tr('Tersalin', 'Copied', 'コピー済み')
+                                : tr('Siap dibagikan', 'Ready to share', '共有準備完了')}
                             </span>
                           )}
                           <button
                             type="button"
                             onClick={() => void handleCopyAnswer(msg)}
-                            title="Salin pertanyaan"
-                            aria-label="Salin pertanyaan"
+                            title={tr('Salin pertanyaan', 'Copy question', '質問をコピー')}
+                            aria-label={tr('Salin pertanyaan', 'Copy question', '質問をコピー')}
                             className="p-1.5 rounded-lg text-[var(--text-subtle)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
                           >
                             {copiedMsgId === msg.id ? (
@@ -2554,8 +2699,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleShareUserMessage(msg, msgIndex)}
-                            title="Bagikan pertanyaan & jawaban"
-                            aria-label="Bagikan pertanyaan & jawaban"
+                            title={tr(
+                              'Bagikan pertanyaan & jawaban',
+                              'Share question & answer',
+                              '質問と回答を共有'
+                            )}
+                            aria-label={tr(
+                              'Bagikan pertanyaan & jawaban',
+                              'Share question & answer',
+                              '質問と回答を共有'
+                            )}
                             className="p-1.5 rounded-lg text-[var(--text-subtle)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
                           >
                             {sharedMsgId === msg.id ? (
@@ -2568,8 +2721,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                             type="button"
                             disabled={sending}
                             onClick={() => handleStartEditUserMessage(msg)}
-                            title="Edit & kirim ulang pertanyaan"
-                            aria-label="Edit & kirim ulang pertanyaan"
+                            title={tr(
+                              'Edit & kirim ulang pertanyaan',
+                              'Edit & resend question',
+                              '質問を編集して再送信'
+                            )}
+                            aria-label={tr(
+                              'Edit & kirim ulang pertanyaan',
+                              'Edit & resend question',
+                              '質問を編集して再送信'
+                            )}
                             className="p-1.5 rounded-lg text-[var(--text-subtle)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-40 transition-colors cursor-pointer"
                           >
                             <Pencil className="w-4 h-4" />
@@ -2583,7 +2744,18 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                         <div className="flex items-start gap-2.5 p-3.5 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 rounded-xl text-xs text-amber-900 dark:text-amber-200">
                           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                           <span>
-                            <strong>Terdeteksi Perbedaan Ketentuan SOP:</strong> Terdapat dua SOP yang memuat ketentuan berbeda. Mohon konfirmasi kepada Pemilik Proses sebelum eksekusi.
+                            <strong>
+                              {tr(
+                                'Terdeteksi Perbedaan Ketentuan SOP:',
+                                'Conflicting SOP Provisions Detected:',
+                                'SOP規定の相違を検出:'
+                              )}
+                            </strong>{' '}
+                            {tr(
+                              'Terdapat dua SOP yang memuat ketentuan berbeda. Mohon konfirmasi kepada Pemilik Proses sebelum eksekusi.',
+                              'Two SOPs contain conflicting provisions. Please confirm with the Process Owner before execution.',
+                              '異なる規定を含む2つのSOPが見つかりました。実行前にプロセスオーナーへご確認ください。'
+                            )}
                           </span>
                         </div>
                       )}
@@ -2591,7 +2763,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                       {streamingMsgId === msg.id && !msg.content ? (
                         <div className="space-y-2.5 py-1">
                           <p className="text-xs font-medium text-[var(--text-muted)]">
-                            {streamingStatusText || 'Menyusun jawaban AI...'}
+                            {streamingStatusText ||
+                              tr('Menyusun jawaban AI...', 'Composing AI answer...', 'AI回答を作成中...')}
                           </p>
                           <div className="h-3.5 bg-[var(--surface-2)] rounded-md w-3/4 animate-pulse" />
                           <div className="h-3.5 bg-[var(--surface-2)] rounded-md w-1/2 animate-pulse" />
@@ -2629,6 +2802,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 onCopyCode: (codeKey, codeText) => {
                                   void handleCopyCode(codeKey, codeText);
                                 },
+                                tr,
                               })}
                               {streamingMsgId === msg.id && (
                                 <span className="inline-block w-2 h-4 ml-1 bg-[var(--accent)] align-middle animate-pulse rounded-sm" />
@@ -2643,12 +2817,12 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
                                         <FileText className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                                         <span>
-                                          Contoh Gambar Menu SOP (
+                                          {tr('Contoh Gambar Menu SOP', 'SOP Visual Reference', 'SOP画面イメージ例')} (
                                           {visualAsset.pdfVisuals.length === 1
                                             ? visualAsset.pdfVisuals[0].sourceKind === 'section'
-                                              ? `Bagian ${visualAsset.pdfVisuals[0].sectionOrder || 1}`
-                                              : `Hal. ${visualAsset.pdfVisuals[0].pageNumber}`
-                                            : `${visualAsset.pdfVisuals.length} gambar`}
+                                              ? `${tr('Bagian', 'Section', 'セクション')} ${visualAsset.pdfVisuals[0].sectionOrder || 1}`
+                                              : `${tr('Hal.', 'p.', 'p.')} ${visualAsset.pdfVisuals[0].pageNumber}`
+                                            : `${visualAsset.pdfVisuals.length} ${tr('gambar', 'images', '枚')}`}
                                           )
                                         </span>
                                       </span>
@@ -2663,8 +2837,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                       {visualAsset.pdfVisuals.map((vp, vIdx) => {
                                         const badgeLocation =
                                           vp.sourceKind === 'section'
-                                            ? `Bagian ${vp.sectionOrder || 1}`
-                                            : `Hal. ${vp.pageNumber}`;
+                                            ? `${tr('Bagian', 'Section', 'セクション')} ${vp.sectionOrder || 1}`
+                                            : `${tr('Hal.', 'p.', 'p.')} ${vp.pageNumber}`;
                                         const dlName =
                                           vp.sourceKind === 'section'
                                             ? `${vp.docNumber}-bagian-${vp.sectionOrder || 1}.jpg`
@@ -2691,7 +2865,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                                 className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] rounded-md cursor-pointer"
                                               >
                                                 <Maximize2 className="w-3 h-3" />
-                                                <span>Perbesar</span>
+                                                <span>{tr('Perbesar', 'Zoom', '拡大')}</span>
                                               </button>
                                               <a
                                                 href={vp.dataUrl}
@@ -2699,7 +2873,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                                 className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md transition-colors"
                                               >
                                                 <Download className="w-3 h-3" />
-                                                <span>Unduh</span>
+                                                <span>{tr('Unduh', 'Download', 'ダウンロード')}</span>
                                               </a>
                                             </div>
                                           </div>
@@ -2740,8 +2914,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     <div className="p-3 bg-[var(--bg)]/60 dark:bg-[var(--surface)] border border-[var(--border)] rounded-xl text-xs text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-2">
                                       <span>
                                         {visualAsset.hasLegacyPdfWithoutVisuals
-                                          ? 'Gambar untuk bagian/menu ini belum tersedia di SOP. Admin dapat mengunggah foto modul melalui menu Edit SOP atau memperbarui lampiran PDF.'
-                                          : 'Gambar atau tangkapan layar untuk bagian/menu ini belum tersedia pada dokumen SOP.'}
+                                          ? tr(
+                                              'Gambar untuk bagian/menu ini belum tersedia di SOP. Admin dapat mengunggah foto modul melalui menu Edit SOP atau memperbarui lampiran PDF.',
+                                              'Visuals for this section/menu are not yet available in the SOP. Admins can upload module screenshots via Edit SOP or update the PDF attachment.',
+                                              'このセクション・メニューの画像はまだSOPに登録されていません。管理者はSOP編集またはPDF添付の更新から画像を追加できます。'
+                                            )
+                                          : tr(
+                                              'Gambar atau tangkapan layar untuk bagian/menu ini belum tersedia pada dokumen SOP.',
+                                              'No image or screenshot for this section/menu is available in the SOP document yet.',
+                                              'このセクション・メニューの画像やスクリーンショットはSOP文書にまだ含まれていません。'
+                                            )}
                                       </span>
                                       {!showDiagramSection && (
                                         <button
@@ -2758,7 +2940,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                           }
                                           className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md transition-colors cursor-pointer"
                                         >
-                                          Buat Ringkasan Infografis
+                                          {tr(
+                                            'Buat Ringkasan Infografis',
+                                            'Generate Infographic Summary',
+                                            'インフォグラフィック要約を作成'
+                                          )}
                                         </button>
                                       )}
                                     </div>
@@ -2769,7 +2955,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     <div className="px-3.5 py-2 bg-[var(--surface)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
                                       <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text)]">
                                         <ImageIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                                        <span>Jawaban Visual (Infografis Alur)</span>
+                                        <span>
+                                          {tr(
+                                            'Jawaban Visual (Infografis Alur)',
+                                            'Visual Answer (Flow Infographic)',
+                                            'ビジュアル回答（フロー図）'
+                                          )}
+                                        </span>
                                       </span>
                                       <div className="flex items-center gap-1.5">
                                         <button
@@ -2777,14 +2969,18 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                           onClick={() =>
                                             setLightboxImage({
                                               url: visualAsset.diagramUrl,
-                                              title: 'Jawaban Visual NARA AI',
+                                              title: tr(
+                                                'Jawaban Visual NARA AI',
+                                                'NARA AI Visual Answer',
+                                                'NARA AIビジュアル回答'
+                                              ),
                                               downloadName: `jawaban-sop-${msg.id.slice(-6)}.png`,
                                             })
                                           }
                                           className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent)] rounded-md cursor-pointer"
                                         >
                                           <Maximize2 className="w-3 h-3" />
-                                          <span>Perbesar</span>
+                                          <span>{tr('Perbesar', 'Zoom', '拡大')}</span>
                                         </button>
                                         <a
                                           href={visualAsset.diagramUrl}
@@ -2792,7 +2988,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                           className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md transition-colors"
                                         >
                                           <Download className="w-3 h-3" />
-                                          <span>Unduh PNG</span>
+                                          <span>{tr('Unduh PNG', 'Download PNG', 'PNGをダウンロード')}</span>
                                         </a>
                                       </div>
                                     </div>
@@ -2801,7 +2997,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                       onClick={() =>
                                         setLightboxImage({
                                           url: visualAsset.diagramUrl,
-                                          title: 'Jawaban Visual NARA AI',
+                                          title: tr(
+                                            'Jawaban Visual NARA AI',
+                                            'NARA AI Visual Answer',
+                                            'NARA AIビジュアル回答'
+                                          ),
                                           downloadName: `jawaban-sop-${msg.id.slice(-6)}.png`,
                                         })
                                       }
@@ -2809,7 +3009,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     >
                                       <img
                                         src={visualAsset.diagramUrl}
-                                        alt="Sajian gambar jawaban prosedur SOP"
+                                        alt={tr(
+                                          'Sajian gambar jawaban prosedur SOP',
+                                          'SOP procedure answer visual summary',
+                                          'SOP手順回答のビジュアル要約'
+                                        )}
                                         className="w-full h-auto block"
                                       />
                                     </button>
@@ -2843,7 +3047,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                             <div className="flex items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
                                 <BarChart3 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                                <span>Studio Diagram Presentasi (7 Pilihan Grafik)</span>
+                                <span>
+                                  {tr(
+                                    'Studio Diagram Presentasi (7 Pilihan Grafik)',
+                                    'Presentation Diagram Studio (7 Chart Types)',
+                                    'プレゼン図表スタジオ（7種類のグラフ）'
+                                  )}
+                                </span>
                               </span>
                               <button
                                 type="button"
@@ -2855,7 +3065,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 }
                                 className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                               >
-                                <span>Sembunyikan</span>
+                                <span>{tr('Sembunyikan', 'Hide', '非表示')}</span>
                                 <ChevronUp className="w-3.5 h-3.5" />
                               </button>
                             </div>
@@ -2876,7 +3086,9 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                       {/* Quiet Unboxed SOP Citations (Zero-Pill) */}
                       {streamingMsgId !== msg.id && msg.citations && msg.citations.length > 0 && (
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)] pt-0.5">
-                          <span className="text-[var(--text-subtle)]">Sumber:</span>
+                          <span className="text-[var(--text-subtle)]">
+                            {tr('Sumber:', 'Sources:', '出典:')}
+                          </span>
                           {msg.citations.map((cit, cIdx) => (
                             <React.Fragment key={`${cit.sopId}-${cIdx}`}>
                               {cIdx > 0 && (
@@ -2939,8 +3151,12 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => void handleCopyAnswer(msg)}
-                                  title={copiedMsgId === msg.id ? 'Tersalin' : 'Salin jawaban'}
-                                  aria-label="Salin jawaban"
+                                  title={
+                                    copiedMsgId === msg.id
+                                      ? tr('Tersalin', 'Copied', 'コピー済み')
+                                      : tr('Salin jawaban', 'Copy answer', '回答をコピー')
+                                  }
+                                  aria-label={tr('Salin jawaban', 'Copy answer', '回答をコピー')}
                                   className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
                                 >
                                   {copiedMsgId === msg.id ? (
@@ -2953,8 +3169,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                   type="button"
                                   disabled={savingFeedback || msg.id.startsWith('temp_')}
                                   onClick={() => void handleFeedback(msg, 'helpful', '')}
-                                  title="Jawaban membantu"
-                                  aria-label="Jawaban membantu"
+                                  title={tr('Jawaban membantu', 'Helpful answer', '役に立つ回答')}
+                                  aria-label={tr('Jawaban membantu', 'Helpful answer', '役に立つ回答')}
                                   className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40 ${
                                     msg.feedback === 'helpful'
                                       ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
@@ -2969,8 +3185,12 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                   onClick={() =>
                                     void handleFeedback(msg, 'inaccurate', msg.feedbackNote || '')
                                   }
-                                  title="Jawaban kurang tepat / tidak akurat"
-                                  aria-label="Jawaban tidak akurat"
+                                  title={tr(
+                                    'Jawaban kurang tepat / tidak akurat',
+                                    'Inaccurate or incomplete answer',
+                                    '不正確または不十分な回答'
+                                  )}
+                                  aria-label={tr('Jawaban tidak akurat', 'Inaccurate answer', '不正確な回答')}
                                   className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40 ${
                                     msg.feedback === 'inaccurate'
                                       ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
@@ -2984,8 +3204,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     type="button"
                                     disabled={sending}
                                     onClick={() => handleRegenerateAssistantMessage(msgIndex)}
-                                    title="Buat ulang jawaban"
-                                    aria-label="Buat ulang jawaban"
+                                    title={tr('Buat ulang jawaban', 'Regenerate answer', '回答を再生成')}
+                                    aria-label={tr('Buat ulang jawaban', 'Regenerate answer', '回答を再生成')}
                                     className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-40 transition-colors cursor-pointer"
                                   >
                                     <RotateCcw className="w-[17px] h-[17px]" />
@@ -2995,8 +3215,16 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleToggleSpeakAnswer(msg)}
-                                    title={isSpeaking ? 'Hentikan pembacaan' : 'Bacakan jawaban'}
-                                    aria-label={isSpeaking ? 'Hentikan pembacaan' : 'Bacakan jawaban'}
+                                    title={
+                                      isSpeaking
+                                        ? tr('Hentikan pembacaan', 'Stop reading aloud', '読み上げを停止')
+                                        : tr('Bacakan jawaban', 'Read answer aloud', '回答を読み上げる')
+                                    }
+                                    aria-label={
+                                      isSpeaking
+                                        ? tr('Hentikan pembacaan', 'Stop reading aloud', '読み上げを停止')
+                                        : tr('Bacakan jawaban', 'Read answer aloud', '回答を読み上げる')
+                                    }
                                     className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                                       isSpeaking
                                         ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
@@ -3013,8 +3241,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => void handleShareAssistantMessage(msg, msgIndex)}
-                                  title="Bagikan jawaban"
-                                  aria-label="Bagikan jawaban"
+                                  title={tr('Bagikan jawaban', 'Share answer', '回答を共有')}
+                                  aria-label={tr('Bagikan jawaban', 'Share answer', '回答を共有')}
                                   className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
                                 >
                                   {sharedMsgId === msg.id ? (
@@ -3032,8 +3260,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     onClick={() =>
                                       setOpenMsgMoreId((curr) => (curr === msg.id ? null : msg.id))
                                     }
-                                    title="Opsi lainnya"
-                                    aria-label="Opsi lainnya"
+                                    title={tr('Opsi lainnya', 'More options', 'その他のオプション')}
+                                    aria-label={tr('Opsi lainnya', 'More options', 'その他のオプション')}
                                     aria-haspopup="menu"
                                     aria-expanded={isMoreOpen}
                                     className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
@@ -3070,7 +3298,9 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                         }`}
                                       >
                                         <Clock className="w-3.5 h-3.5 shrink-0" />
-                                        <span>Laporkan SOP Usang</span>
+                                        <span>
+                                          {tr('Laporkan SOP Usang', 'Report Outdated SOP', '古いSOPを報告')}
+                                        </span>
                                       </button>
                                       {chartEntry && (
                                         <button
@@ -3088,8 +3318,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                           <BarChart3 className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
                                           <span>
                                             {isChartVisible
-                                              ? 'Sembunyikan Diagram'
-                                              : 'Sajikan Diagram'}
+                                              ? tr('Sembunyikan Diagram', 'Hide Chart', 'グラフを非表示')
+                                              : tr('Sajikan Diagram', 'Show Chart', 'グラフを表示')}
                                           </span>
                                         </button>
                                       )}
@@ -3117,8 +3347,8 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                           <ImageIcon className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
                                           <span>
                                             {currentShowImage
-                                              ? 'Sembunyikan Visual SOP'
-                                              : 'Tampilkan Visual SOP'}
+                                              ? tr('Sembunyikan Visual SOP', 'Hide SOP Visual', 'SOPビジュアルを非表示')
+                                              : tr('Tampilkan Visual SOP', 'Show SOP Visual', 'SOPビジュアルを表示')}
                                           </span>
                                         </button>
                                       )}
@@ -3129,10 +3359,10 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 {(copiedMsgId === msg.id || sharedMsgId === msg.id || isSpeaking) && (
                                   <span className="ml-1.5 text-[11px] text-[var(--accent-text)]">
                                     {copiedMsgId === msg.id
-                                      ? 'Tersalin'
+                                      ? tr('Tersalin', 'Copied', 'コピー済み')
                                       : sharedMsgId === msg.id
-                                        ? 'Siap dibagikan'
-                                        : 'Membacakan...'}
+                                        ? tr('Siap dibagikan', 'Ready to share', '共有準備完了')
+                                        : tr('Membacakan...', 'Reading aloud...', '読み上げ中...')}
                                   </span>
                                 )}
                               </div>
@@ -3147,10 +3377,14 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     }))
                                   }
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                                  title="Ubah data di jawaban ini menjadi diagram presentasi"
+                                  title={tr(
+                                    'Ubah data di jawaban ini menjadi diagram presentasi',
+                                    'Turn data in this answer into a presentation chart',
+                                    'この回答のデータをプレゼン用グラフに変換'
+                                  )}
                                 >
                                   <BarChart3 className="w-3.5 h-3.5" />
-                                  <span>Sajikan Diagram</span>
+                                  <span>{tr('Sajikan Diagram', 'Present Chart', 'グラフを表示')}</span>
                                 </button>
                               )}
                             </div>
@@ -3159,13 +3393,17 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                               <div className="space-y-2.5 bg-[var(--bg)] dark:bg-[var(--surface)] border border-[var(--border)] rounded-xl p-3">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                                    Pilih alasan cepat atau tulis detail:
+                                    {tr(
+                                      'Pilih alasan cepat atau tulis detail:',
+                                      'Choose a quick reason or add details:',
+                                      '理由を選択するか詳細を入力:'
+                                    )}
                                   </span>
                                   {[
-                                    'Nominal/plafon sudah berubah',
-                                    'Langkah di sistem berbeda',
-                                    'PIC/approver perlu diperbarui',
-                                    'Penjelasan kurang lengkap',
+                                    tr('Nominal/plafon sudah berubah', 'Amount/limit has changed', '金額・上限が変更済み'),
+                                    tr('Langkah di sistem berbeda', 'System steps differ', 'システム手順が異なる'),
+                                    tr('PIC/approver perlu diperbarui', 'PIC/approver needs update', '担当者・承認者の更新が必要'),
+                                    tr('Penjelasan kurang lengkap', 'Explanation is incomplete', '説明が不十分'),
                                   ].map((reason) => (
                                     <button
                                       key={reason}
@@ -3197,7 +3435,11 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                         void handleSaveFeedbackNote(msg);
                                       }
                                     }}
-                                    placeholder="Jelaskan bagian mana yang keliru atau sudah berubah agar admin bisa meninjau..."
+                                    placeholder={tr(
+                                      'Jelaskan bagian mana yang keliru atau sudah berubah agar admin bisa meninjau...',
+                                      'Describe what is inaccurate or outdated so admins can review...',
+                                      '管理者が確認できるよう、誤りや変更箇所を記入してください...'
+                                    )}
                                     className="flex-1 px-3 py-1.5 text-xs bg-[var(--input-bg)] text-[var(--text)] placeholder:text-[var(--text-subtle)] border border-[var(--border-strong)] rounded-lg focus:outline-none focus:border-[var(--accent)]"
                                   />
                                   <div className="flex items-center gap-1.5 shrink-0">
@@ -3207,14 +3449,14 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                       onClick={() => void handleSaveFeedbackNote(msg)}
                                       className="px-3 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors cursor-pointer"
                                     >
-                                      Simpan Catatan
+                                      {tr('Simpan Catatan', 'Save Note', 'メモを保存')}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setNoteEditorMsgId(null)}
                                       className="px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] rounded-lg cursor-pointer"
                                     >
-                                      Tutup
+                                      {tr('Tutup', 'Close', '閉じる')}
                                     </button>
                                   </div>
                                 </div>
@@ -3224,10 +3466,18 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                 <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] bg-[var(--bg)] dark:bg-[var(--surface)] border border-[var(--border)] rounded-xl px-3 py-2">
                                   <span className="truncate">
                                     {msg.feedbackNote
-                                      ? `Catatan Anda: ${msg.feedbackNote}`
+                                      ? `${tr('Catatan Anda:', 'Your note:', 'あなたのメモ:')} ${msg.feedbackNote}`
                                       : msg.feedback === 'outdated'
-                                        ? 'Ditandai sebagai SOP Usang. Tambahkan catatan detail jika diperlukan.'
-                                        : 'Terima kasih atas masukan Anda. Tambahkan catatan detail jika diperlukan.'}
+                                        ? tr(
+                                            'Ditandai sebagai SOP Usang. Tambahkan catatan detail jika diperlukan.',
+                                            'Flagged as Outdated SOP. Add detailed notes if needed.',
+                                            '古いSOPとして報告されました。必要に応じて詳細メモを追加してください。'
+                                          )
+                                        : tr(
+                                            'Terima kasih atas masukan Anda. Tambahkan catatan detail jika diperlukan.',
+                                            'Thank you for your feedback. Add detailed notes if needed.',
+                                            'フィードバックありがとうございます。必要に応じて詳細メモを追加してください。'
+                                          )}
                                   </span>
                                   <button
                                     type="button"
@@ -3237,7 +3487,9 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                                     }}
                                     className="text-[var(--accent-text)] hover:underline font-semibold shrink-0 cursor-pointer"
                                   >
-                                    {msg.feedbackNote ? 'Ubah Catatan' : 'Tambah Catatan'}
+                                    {msg.feedbackNote
+                                      ? tr('Ubah Catatan', 'Edit Note', 'メモを編集')
+                                      : tr('Tambah Catatan', 'Add Note', 'メモを追加')}
                                   </button>
                                 </div>
                               )
@@ -3252,7 +3504,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                         (followUpPromptsByMsgId[msg.id]?.length || 0) > 0 && (
                           <div className="pt-1 space-y-2">
                             <p className="text-[11px] font-medium text-[var(--text-subtle)]">
-                              Lanjutkan diskusi
+                              {tr('Lanjutkan diskusi', 'Continue the conversation', '会話を続ける')}
                             </p>
                             <div className="flex flex-wrap gap-2">
                               {followUpPromptsByMsgId[msg.id].map((promptText, pIdx) => (
@@ -3284,7 +3536,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                     <p className="leading-relaxed font-medium">{errorMsg}</p>
                     {lastFailedPrompt && (
                       <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 truncate">
-                        Pertanyaan: &ldquo;{lastFailedPrompt}&rdquo;
+                        {tr('Pertanyaan:', 'Question:', '質問:')} &ldquo;{lastFailedPrompt}&rdquo;
                       </p>
                     )}
                   </div>
@@ -3298,7 +3550,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Coba Kirim Ulang</span>
+                      <span>{tr('Coba Kirim Ulang', 'Try Again', '再試行')}</span>
                     </button>
                   )}
                   <button
@@ -3308,7 +3560,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                       setLastFailedPrompt(null);
                     }}
                     className="p-1 rounded-md text-rose-700 dark:text-rose-300 hover:bg-rose-200/60 dark:hover:bg-rose-900/50 transition-colors cursor-pointer"
-                    aria-label="Tutup pesan error"
+                    aria-label={tr('Tutup pesan error', 'Close error message', 'エラーメッセージを閉じる')}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -3320,7 +3572,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         </div>
 
         {/* ChatGPT-Style Floating Rounded Composer */}
-        <div className="bg-[var(--surface)] dark:bg-[var(--bg)] px-4 sm:px-6 pt-2 pb-4 shrink-0">
+        <div className="bg-[var(--surface)] dark:bg-[var(--bg)] px-3 sm:px-6 pt-2 pb-3 lg:pb-4 border-t border-[var(--border)]/60 lg:border-t-0 shrink-0">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -3328,7 +3580,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
             }}
             className="max-w-[760px] mx-auto"
           >
-            <div className="flex items-end gap-2 px-4 py-2 bg-[var(--bg)]/70 dark:bg-[var(--surface)] border border-[var(--border-strong)] rounded-[26px] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--focus-ring)] transition-colors">
+            <div className="flex items-end gap-2 pl-4 pr-2 py-1.5 sm:px-4 sm:py-2 bg-[var(--bg)]/80 dark:bg-[var(--surface)] border border-[var(--border-strong)] rounded-[26px] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--focus-ring)] transition-colors">
               <textarea
                 ref={chatInputRef}
                 rows={1}
@@ -3340,17 +3592,25 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                     void handleSend();
                   }
                 }}
-                placeholder="Tanyakan apa saja tentang SOP, data ERP, atau aset..."
-                aria-label="Kolom pertanyaan SOP, ERP, dan Aset"
-                className="flex-1 py-1.5 text-[15px] leading-relaxed bg-transparent text-[var(--text)] placeholder:text-[var(--text-subtle)] focus:outline-none resize-none max-h-40"
+                placeholder={tr(
+                  'Tanyakan apa saja tentang SOP, data ERP, atau aset...',
+                  'Ask anything about SOPs, ERP data, or company assets...',
+                  'SOP、ERPデータ、社内資産について何でも質問してください...'
+                )}
+                aria-label={tr(
+                  'Kolom pertanyaan SOP, ERP, dan Aset',
+                  'SOP, ERP, and Assets question input',
+                  'SOP・ERP・資産の質問入力欄'
+                )}
+                className="flex-1 py-1.5 text-[16px] sm:text-[15px] leading-relaxed bg-transparent text-[var(--text)] placeholder:text-[var(--text-subtle)] focus:outline-none resize-none max-h-36"
               />
               <button
                 type="submit"
                 onMouseDown={(e) => e.preventDefault()}
                 disabled={!input.trim() || sending}
-                title="Kirim pertanyaan"
-                aria-label="Kirim pertanyaan"
-                className="w-9 h-9 mb-0.5 rounded-full inline-flex items-center justify-center bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-35 transition-colors shrink-0 cursor-pointer"
+                title={tr('Kirim pertanyaan', 'Send question', '質問を送信')}
+                aria-label={tr('Kirim pertanyaan', 'Send question', '質問を送信')}
+                className="w-10 h-10 sm:w-9 sm:h-9 mb-0.5 rounded-full inline-flex items-center justify-center bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-35 transition-all shrink-0 cursor-pointer"
               >
                 <ArrowUp className="w-4 h-4 stroke-[2.5]" />
               </button>
@@ -3379,13 +3639,13 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Unduh Gambar</span>
+                  <span>{tr('Unduh Gambar', 'Download Image', '画像をダウンロード')}</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
                   className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] rounded-lg hover:bg-[var(--surface-2)] cursor-pointer"
-                  aria-label="Tutup gambar"
+                  aria-label={tr('Tutup gambar', 'Close image', '画像を閉じる')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -3404,21 +3664,35 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
 
       <DeleteConfirmModal
         open={Boolean(confirmDeleteSession)}
-        title="Hapus Riwayat Percakapan?"
+        title={tr(
+          'Hapus Riwayat Percakapan?',
+          'Delete Conversation History?',
+          '会話履歴を削除しますか？'
+        )}
         description={
           confirmDeleteSession ? (
             <>
-              Riwayat percakapan <strong>{confirmDeleteSession.title}</strong> beserta seluruh
-              pesan tanya-jawab di dalamnya akan dihapus permanen.
+              {tr('Riwayat percakapan', 'Conversation history', '会話履歴')}{' '}
+              <strong>{confirmDeleteSession.title}</strong>{' '}
+              {tr(
+                'beserta seluruh pesan tanya-jawab di dalamnya akan dihapus permanen.',
+                'and all Q&A messages inside it will be permanently deleted.',
+                'とその中のすべてのQ&Aメッセージが完全に削除されます。'
+              )}
             </>
           ) : null
         }
         details={
           confirmDeleteSession
-            ? [{ label: 'Judul Percakapan', value: confirmDeleteSession.title }]
+            ? [
+                {
+                  label: tr('Judul Percakapan', 'Conversation Title', '会話タイトル'),
+                  value: confirmDeleteSession.title,
+                },
+              ]
             : undefined
         }
-        confirmLabel="Hapus Percakapan"
+        confirmLabel={tr('Hapus Percakapan', 'Delete Conversation', '会話を削除')}
         loading={Boolean(confirmDeleteSession && deletingSessionId === confirmDeleteSession.id)}
         onCancel={() => setConfirmDeleteSession(null)}
         onConfirm={() => {

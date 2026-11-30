@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, Loader2, Trash2, X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 export interface DeleteConfirmDetailRow {
   label: string;
@@ -28,13 +29,25 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   title,
   description,
   details,
-  warningNote = 'Tindakan ini bersifat permanen dan tidak dapat dibatalkan.',
-  confirmLabel = 'Ya, Hapus',
-  cancelLabel = 'Batal',
+  warningNote,
+  confirmLabel,
+  cancelLabel,
   loading = false,
   onCancel,
   onConfirm,
 }) => {
+  const { tr } = useI18n();
+  const resolvedWarningNote =
+    warningNote ??
+    tr(
+      'Tindakan ini bersifat permanen dan tidak dapat dibatalkan.',
+      'This action is permanent and cannot be undone.',
+      'この操作は元に戻せません。'
+    );
+  const resolvedConfirmLabel =
+    confirmLabel ?? tr('Ya, Hapus', 'Yes, Delete', '削除する');
+  const resolvedCancelLabel = cancelLabel ?? tr('Batal', 'Cancel', 'キャンセル');
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -77,7 +90,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
                 {title}
               </h3>
               <p className="mt-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                Konfirmasi Penghapusan Data
+                {tr('Konfirmasi Penghapusan Data', 'Delete Confirmation', 'データ削除の確認')}
               </p>
             </div>
           </div>
@@ -85,7 +98,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             type="button"
             disabled={loading}
             onClick={onCancel}
-            aria-label="Tutup dialog konfirmasi"
+            aria-label={tr('Tutup dialog konfirmasi', 'Close confirmation dialog', '確認ダイアログを閉じる')}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-[var(--surface-2)] dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
@@ -121,9 +134,9 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             </div>
           )}
 
-          {warningNote && (
+          {resolvedWarningNote && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              {warningNote}
+              {resolvedWarningNote}
             </p>
           )}
         </div>
@@ -136,7 +149,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             onClick={onCancel}
             className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface)] dark:bg-slate-800 border border-[var(--border)] dark:border-slate-700 hover:bg-[var(--surface-2)] dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            {cancelLabel}
+            {resolvedCancelLabel}
           </button>
           <button
             type="button"
@@ -149,7 +162,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             ) : (
               <Trash2 className="w-3.5 h-3.5" />
             )}
-            <span>{loading ? 'Menghapus...' : confirmLabel}</span>
+            <span>{loading ? tr('Menghapus...', 'Deleting...', '削除中...') : resolvedConfirmLabel}</span>
           </button>
         </div>
       </div>

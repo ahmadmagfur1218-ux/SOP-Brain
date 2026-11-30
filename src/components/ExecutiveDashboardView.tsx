@@ -306,27 +306,27 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-[1400px] space-y-6 p-4 sm:p-6 lg:p-8">
+    <div className="mx-auto max-w-[1400px] space-y-5 lg:space-y-6 p-3.5 sm:p-6 lg:p-8">
       {/* Greeting Header — clean corporate typography without ornamental bars */}
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--border)]">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3.5 lg:gap-4 pb-4 lg:pb-5 border-b border-[var(--border)]">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
             <span>{translatedRole}</span>
             <span aria-hidden="true">·</span>
             <span>{user.divisionName || t('common.general')}</span>
           </div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text)]">
+          <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text)]">
             {t('dashboard.greeting', { name: user.displayName })}
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">{t('dashboard.subtitle')}</p>
+          <p className="text-xs sm:text-sm text-[var(--text-muted)]">{t('dashboard.subtitle')}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0 lg:flex-wrap">
           <button
             type="button"
             onClick={() => openDeckAt(0)}
             disabled={filteredCharts.length === 0}
-            className="inline-flex items-center gap-2 h-9 px-4 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed rounded-[8px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 h-10 lg:h-9 px-4 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed rounded-xl lg:rounded-[8px] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
             <span>{t('dashboard.startPresentation', { count: filteredCharts.length })}</span>
@@ -335,7 +335,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
           <button
             type="button"
             onClick={() => onAskAiQuestion('')}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--accent)] rounded-[8px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-10 lg:h-9 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--accent)] rounded-xl lg:rounded-[8px] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--accent-text)]" />
             <span>{t('dashboard.createChartAi')}</span>
@@ -345,7 +345,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
             type="button"
             onClick={handleRefreshClick}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--text-muted)] disabled:opacity-50 rounded-[8px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-10 lg:h-9 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--text-muted)] disabled:opacity-50 rounded-xl lg:rounded-[8px] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             <span>{t('common.refresh')}</span>
@@ -353,25 +353,25 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </div>
       </div>
 
-      {/* Unified 4-Column Corporate KPI Strip (Single elevation, equal proportions, hairline dividers) */}
-      <div className="rounded-[10px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)]">
+      {/* Unified Corporate KPI Strip — 2x2 grid on mobile, 4 columns on desktop */}
+      <div className="rounded-2xl lg:rounded-[10px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden grid grid-cols-2 lg:grid-cols-4">
         {/* KPI 1: Approved SOPs */}
         <button
           type="button"
           onClick={() => onNavigateView?.('repository')}
-          className="group text-left p-5 flex flex-col justify-between gap-3 hover:bg-[var(--surface-2)]/55 transition-colors cursor-pointer"
+          className="group text-left p-4 lg:p-5 flex flex-col justify-between gap-2.5 lg:gap-3 border-r border-b lg:border-b-0 border-[var(--border)] hover:bg-[var(--surface-2)]/55 active:bg-[var(--surface-2)] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] truncate">
               {t('dashboard.kpi.approvedSops')}
             </span>
             <BookOpen className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
           </div>
           <div>
-            <p className="font-mono tabular-nums text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
+            <p className="font-mono tabular-nums text-2xl lg:text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
               {formatNumber(approvedSopsCount)}
             </p>
-            <div className="mt-2 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--text-muted)]">
               <span className="truncate">
                 {t('dashboard.kpi.approvedSopsSub', { total: formatNumber(sops.length) })}
               </span>
@@ -384,19 +384,19 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         <button
           type="button"
           onClick={() => onNavigateView?.('assets')}
-          className="group text-left p-5 flex flex-col justify-between gap-3 hover:bg-[var(--surface-2)]/55 transition-colors cursor-pointer"
+          className="group text-left p-4 lg:p-5 flex flex-col justify-between gap-2.5 lg:gap-3 border-b lg:border-b-0 lg:border-r border-[var(--border)] hover:bg-[var(--surface-2)]/55 active:bg-[var(--surface-2)] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] truncate">
               {t('dashboard.kpi.activeAssets')}
             </span>
             <Wrench className="w-4 h-4 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] transition-colors shrink-0" />
           </div>
           <div>
-            <p className="font-mono tabular-nums text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
+            <p className="font-mono tabular-nums text-2xl lg:text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
               {formatNumber(assets.length)}
             </p>
-            <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs">
               <span
                 className={`font-medium truncate ${
                   urgentMaintenanceCount > 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
@@ -415,19 +415,19 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         <button
           type="button"
           onClick={() => onNavigateView?.('meetings')}
-          className="group text-left p-5 flex flex-col justify-between gap-3 hover:bg-[var(--surface-2)]/55 transition-colors cursor-pointer"
+          className="group text-left p-4 lg:p-5 flex flex-col justify-between gap-2.5 lg:gap-3 border-r border-[var(--border)] hover:bg-[var(--surface-2)]/55 active:bg-[var(--surface-2)] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] truncate">
               {t('dashboard.kpi.upcomingMeetings')}
             </span>
             <Calendar className="w-4 h-4 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] transition-colors shrink-0" />
           </div>
           <div>
-            <p className="font-mono tabular-nums text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
+            <p className="font-mono tabular-nums text-2xl lg:text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
               {formatNumber(scheduledMeetingsCount)}
             </p>
-            <div className="mt-2 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--text-muted)]">
               <span className="truncate">
                 {t('dashboard.kpi.remindersCount', { count: formatNumber(activeRemindersCount) })}
               </span>
@@ -437,18 +437,18 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
         </button>
 
         {/* KPI 4: Pinned Charts */}
-        <div className="p-5 flex flex-col justify-between gap-3">
+        <div className="p-4 lg:p-5 flex flex-col justify-between gap-2.5 lg:gap-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] truncate">
               {t('dashboard.kpi.pinnedCharts')}
             </span>
             <BarChart3 className="w-4 h-4 text-[var(--text-subtle)] shrink-0" />
           </div>
           <div>
-            <p className="font-mono tabular-nums text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
+            <p className="font-mono tabular-nums text-2xl lg:text-[28px] font-semibold tracking-tight text-[var(--text)] leading-none">
               {formatNumber(pinnedCharts.length)}
             </p>
-            <p className="mt-2 text-xs text-[var(--text-muted)] truncate">
+            <p className="mt-2 text-[11px] sm:text-xs text-[var(--text-muted)] truncate">
               {t('dashboard.kpi.sharedCount', { count: formatNumber(sharedCount) })}
             </p>
           </div>

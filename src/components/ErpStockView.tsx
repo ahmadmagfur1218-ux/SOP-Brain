@@ -784,11 +784,11 @@ export function ErpStockView({
       ) : status?.connected ? (
         <>
           {/* Connection Verified Strip + Module Switcher */}
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--text-muted)]">
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl lg:rounded-xl px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 lg:gap-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between lg:justify-start gap-x-4 gap-y-1 text-[var(--text-muted)]">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--success)]">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">
                   {status.mode === 'accurate'
                     ? tr(
                         'Terhubung (Accurate Online API)',
@@ -801,11 +801,11 @@ export function ErpStockView({
                 </span>
               </span>
               {typeof status.latencyMs === 'number' && (
-                <span className="font-mono tabular-nums">{formatNumber(status.latencyMs)} ms</span>
+                <span className="font-mono tabular-nums text-[11px]">{formatNumber(status.latencyMs)} ms</span>
               )}
             </div>
 
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-lg">
+            <div className="flex lg:inline-flex items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-xl lg:rounded-lg overflow-x-auto no-scrollbar lg:flex-wrap -mx-0.5 px-1">
               {moduleTabs.map((tab) => {
                 const modPendingCount =
                   tab.id === 'sales'
@@ -824,9 +824,9 @@ export function ErpStockView({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveModule(tab.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`min-h-[38px] lg:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 lg:py-1.5 text-xs font-semibold rounded-lg lg:rounded-md active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       activeModule === tab.id
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                        ? 'bg-[var(--accent)] text-[var(--on-accent)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]'
                     }`}
                   >

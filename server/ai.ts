@@ -674,14 +674,58 @@ export function buildRetrievalQuery(
     : question;
 }
 
-function buildEmptyChunksResponse(divisions: Division[]): RagAnswerResponse {
+export type AiLocaleCode = 'id' | 'en' | 'ja';
+
+function normalizeAiLocale(locale?: string): AiLocaleCode {
+  if (locale === 'en' || locale === 'ja' || locale === 'id') return locale;
+  return 'id';
+}
+
+function buildAiLanguageDirective(locale: AiLocaleCode): string {
+  if (locale === 'en') {
+    return `\n\nPRIMARY OUTPUT LANGUAGE RULE (HIGHEST PRIORITY):
+- The user's interface language is **English (EN)**.
+- You MUST write your entire response in natural, clear, professional **English** — including headings, narrative explanations, bullet points, Markdown table headers, status notes, "followUpPrompts", "conflictSummary", "suggestedContact", and "chartSpec" (title, subtitle, categoryLabel, series names, insightSummary).
+- Keep exact proper nouns (company names, customer/supplier names, item names, document numbers, transaction numbers, COA codes) unchanged, and avoid mentioning raw database table names or "MySQL".
+- If an answer cannot be found in accessible SOPs, start with: "I could not find this in the available SOPs."
+- Only switch language if the user explicitly asks you to reply in a different language.`;
+  }
+  if (locale === 'ja') {
+    return `\n\nPRIMARY OUTPUT LANGUAGE RULE (HIGHEST PRIORITY):
+- The user's interface language is **Japanese (日本語 / JA)**.
+- You MUST write your entire response in natural, clear, professional **Japanese (日本語)** — including headings, narrative explanations, bullet points, Markdown table headers, status notes, "followUpPrompts", "conflictSummary", "suggestedContact", and "chartSpec" (title, subtitle, categoryLabel, series names, insightSummary).
+- Keep exact proper nouns (company names, customer/supplier names, item names, document numbers, transaction numbers, COA codes) unchanged, and avoid mentioning raw database table names or "MySQL".
+- If an answer cannot be found in accessible SOPs, start with: "現在のSOPには該当する情報が見つかりませんでした。"
+- Only switch language if the user explicitly asks you to reply in a different language.`;
+  }
+  return `\n\nATURAN BAHASA OUTPUT UTAMA:
+- Bahasa antarmuka pengguna adalah **Bahasa Indonesia (ID)**.
+- Tulis seluruh jawaban, judul, tabel Markdown, catatan, "followUpPrompts", "conflictSummary", "suggestedContact", dan "chartSpec" dalam **Bahasa Indonesia** yang natural dan profesional (kecuali jika pengguna secara eksplisit meminta bahasa lain), serta hindari menyebut nama tabel teknis database atau kata "MySQL".`;
+}
+
+function buildEmptyChunksResponse(divisions: Division[], locale: AiLocaleCode = 'id'): RagAnswerResponse {
   const fallbackDiv = divisions[0];
-  const contactText = fallbackDiv
-    ? `Divisi ${fallbackDiv.name}`
-    : 'Admin Divisi terkait';
+  const contactText =
+    locale === 'en'
+      ? fallbackDiv
+        ? `${fallbackDiv.name} Division`
+        : 'the relevant Division Admin'
+      : locale === 'ja'
+        ? fallbackDiv
+          ? `${fallbackDiv.name}部門`
+          : '担当部門の管理者'
+        : fallbackDiv
+          ? `Divisi ${fallbackDiv.name}`
+          : 'Admin Divisi terkait';
+  const answerMarkdown =
+    locale === 'en'
+      ? `I could not find this in the available SOPs.\n\nThere are currently no **Approved** SOP documents accessible under your account permissions to answer this question. You may contact **${contactText}** for official procedural confirmation.`
+      : locale === 'ja'
+        ? `現在のSOPには該当する情報が見つかりませんでした。\n\n現在、お客様のアカウント権限で閲覧できる**承認済み**のSOP文書がありません。正式な手順については **${contactText}** にお問い合わせください。`
+        : `Saya tidak menemukan ini di SOP yang ada.\n\nSaat ini belum ada dokumen SOP berstatus **Disetujui** yang dapat diakses sesuai hak akses akun Anda untuk menjawab pertanyaan ini. Anda dapat menghubungi **${contactText}** untuk konfirmasi prosedur resmi.`;
   return {
     answered: false,
-    answerMarkdown: `Saya tidak menemukan ini di SOP yang ada.\n\nSaat ini belum ada dokumen SOP berstatus **Disetujui** yang dapat diakses sesuai hak akses akun Anda untuk menjawab pertanyaan ini. Anda dapat menghubungi **${contactText}** untuk konfirmasi prosedur resmi.`,
+    answerMarkdown,
     hasConflict: false,
     conflictSummary: '',
     suggestedContact: contactText,
@@ -881,7 +925,8 @@ function finalizeRagResponse(
   topScored: HybridScoredChunk[],
   question?: string,
   hasAssetContext = false,
-  hasErpStockContext = false
+  hasErpStockContext = false,
+  locale: AiLocaleCode = 'id'
 ): RagAnswerResponse {
   const allowedChunkMap = new Map(topScored.map((s) => [s.chunk.sopId, s.chunk]));
   const docNumberMap = new Map(
@@ -1078,16 +1123,25 @@ function finalizeRagResponse(
         unitLabel: String(
           parsed.chartSpec.unitLabel || (valFmt === 'currency' ? 'Rp' : valFmt === 'percent' ? '%' : '')
         ).slice(0, 30),
-        categoryLabel: String(parsed.chartSpec.categoryLabel || 'Kategori').trim().slice(0, 60),
+        categoryLabel: String(
+          parsed.chartSpec.categoryLabel ||
+            (locale === 'en' ? 'Category' : locale === 'ja' ? 'カテゴリ' : 'Kategori')
+        )
+          .trim()
+          .slice(0, 60),
         labels: cleanLabels,
         series: cleanSeries,
         insightSummary: parsed.chartSpec.insightSummary
           ? String(parsed.chartSpec.insightSummary).trim().slice(0, 280)
           : undefined,
         sourceLabel: answeredFromErp
-          ? 'ERP Live MySQL'
+          ? 'ERP Live'
           : answeredFromAssets
-            ? 'Aset & Maintenance'
+            ? locale === 'en'
+              ? 'Assets & Maintenance'
+              : locale === 'ja'
+                ? '資産・メンテナンス'
+                : 'Aset & Maintenance'
             : 'SOP Brain',
       };
     }
@@ -1107,11 +1161,16 @@ function finalizeRagResponse(
     }
   }
 
+  const fallbackNotFoundText =
+    locale === 'en'
+      ? `I could not find this in the available SOPs.\n\nPlease contact **${fallbackOwner}** for further information.`
+      : locale === 'ja'
+        ? `現在のSOPには該当する情報が見つかりませんでした。\n\n詳細は **${fallbackOwner}** にお問い合わせください。`
+        : `Saya tidak menemukan ini di SOP yang ada.\n\nSilakan hubungi **${fallbackOwner}** untuk informasi lebih lanjut.`;
+
   return {
     answered,
-    answerMarkdown:
-      answerText ||
-      (answered ? '' : `Saya tidak menemukan ini di SOP yang ada.\n\nSilakan hubungi **${fallbackOwner}** untuk informasi lebih lanjut.`),
+    answerMarkdown: answerText || (answered ? '' : fallbackNotFoundText),
     hasConflict: Boolean(parsed.hasConflict),
     conflictSummary: parsed.conflictSummary || '',
     suggestedContact: parsed.suggestedContact || fallbackOwner,
@@ -1245,6 +1304,7 @@ export async function generateGroundedSopAnswer(params: {
   assetMaintenanceContext?: AssetMaintenanceAiContext;
   erpStockContext?: ErpStockAiContext;
   accessControlContext?: AiAccessControlContext;
+  locale?: AiLocaleCode;
 }): Promise<RagAnswerResponse> {
   const {
     question,
@@ -1257,6 +1317,7 @@ export async function generateGroundedSopAnswer(params: {
     erpStockContext,
     accessControlContext,
   } = params;
+  const effectiveLocale = normalizeAiLocale(params.locale);
 
   const hasDeniedDomains = Boolean(accessControlContext?.deniedDomains?.length);
 
@@ -1267,7 +1328,7 @@ export async function generateGroundedSopAnswer(params: {
     !hasDeniedDomains &&
     !isConversationalOrGreetingQuery(question)
   ) {
-    return buildEmptyChunksResponse(divisions);
+    return buildEmptyChunksResponse(divisions, effectiveLocale);
   }
 
   const retrievalQuery = buildRetrievalQuery(question, history);
@@ -1306,7 +1367,7 @@ export async function generateGroundedSopAnswer(params: {
         model: attempt.model,
         contents: prompt,
         config: {
-          systemInstruction: RAG_BASE_SYSTEM_RULES,
+          systemInstruction: `${RAG_BASE_SYSTEM_RULES}${buildAiLanguageDirective(effectiveLocale)}`,
           ...(attempt.level ? { thinkingConfig: { thinkingLevel: attempt.level } } : {}),
           responseMimeType: 'application/json',
           responseSchema: {
@@ -1422,7 +1483,8 @@ export async function generateGroundedSopAnswer(params: {
     topScored,
     question,
     Boolean(assetMaintenanceContext),
-    Boolean(erpStockContext)
+    Boolean(erpStockContext),
+    effectiveLocale
   );
 }
 
@@ -1439,6 +1501,7 @@ export async function streamGroundedSopAnswer(params: {
   assetMaintenanceContext?: AssetMaintenanceAiContext;
   erpStockContext?: ErpStockAiContext;
   accessControlContext?: AiAccessControlContext;
+  locale?: AiLocaleCode;
   onDelta: (textChunk: string) => void;
 }): Promise<RagAnswerResponse> {
   const {
@@ -1453,6 +1516,7 @@ export async function streamGroundedSopAnswer(params: {
     accessControlContext,
     onDelta,
   } = params;
+  const effectiveLocale = normalizeAiLocale(params.locale);
 
   const hasDeniedDomains = Boolean(accessControlContext?.deniedDomains?.length);
 
@@ -1463,7 +1527,7 @@ export async function streamGroundedSopAnswer(params: {
     !hasDeniedDomains &&
     !isConversationalOrGreetingQuery(question)
   ) {
-    const emptyRes = buildEmptyChunksResponse(divisions);
+    const emptyRes = buildEmptyChunksResponse(divisions, effectiveLocale);
     onDelta(emptyRes.answerMarkdown);
     return emptyRes;
   }
@@ -1488,15 +1552,15 @@ export async function streamGroundedSopAnswer(params: {
     accessControlContext,
   });
 
-  const streamInstruction = `${RAG_BASE_SYSTEM_RULES}
+  const streamInstruction = `${RAG_BASE_SYSTEM_RULES}${buildAiLanguageDirective(effectiveLocale)}
 
 FORMAT OUTPUT WAJIB:
 1. Tulis terlebih dahulu jawaban Markdown bergaya percakapan modern (ringkas, langsung ke inti, kalimat pembuka 1 baris, poin-poin bersih atau tabel Markdown bila cocok, cetak tebal selektif pada entitas/angka penting, \`inline code\` untuk kode/nomor/status, serta 1 kalimat penutup atau follow-up natural — TANPA pembungkus JSON atau blok kode di luar jawaban).
 2. Tepat di baris baru setelah jawaban selesai, tambahkan blok metadata persis dengan format berikut:
 ${STREAM_META_START}
-{"answered":true,"isConversational":false,"usedAssetData":false,"usedErpData":false,"hasConflict":false,"conflictSummary":"","suggestedContact":"","showVisual":false,"visualType":"pdf_page","visualPageNumbers":[],"chartSpec":null,"followUpPrompts":["Pertanyaan lanjutan singkat 1","Pertanyaan lanjutan singkat 2"],"citedSources":[{"sopId":"...","docNumber":"...","title":"...","version":1,"sectionTitle":"...","divisionName":"..."}]}
+{"answered":true,"isConversational":false,"usedAssetData":false,"usedErpData":false,"hasConflict":false,"conflictSummary":"","suggestedContact":"","showVisual":false,"visualType":"pdf_page","visualPageNumbers":[],"chartSpec":null,"followUpPrompts":["Follow-up question 1","Follow-up question 2"],"citedSources":[{"sopId":"...","docNumber":"...","title":"...","version":1,"sectionTitle":"...","divisionName":"..."}]}
 ${STREAM_META_END}
-Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "isConversational": true untuk sapaan/pertanyaan umum kemampuan asisten. Set "usedAssetData": true jika jawaban memakai data aset/maintenance perusahaan, set "usedErpData": true jika jawaban memakai data live ERP MySQL, dan hanya menyertakan sopId yang benar-benar ada di KUTIPAN SOP. Isi "followUpPrompts" dengan 2-3 saran pertanyaan lanjutan singkat (maks. 75 karakter) yang paling relevan dengan konteks jawaban saat ini. Set "showVisual": true dan isi "visualPageNumbers" HANYA jika pengguna meminta contoh gambar/menu/screenshot/diagram alur SOP. Set "chartSpec": null secara default; HANYA isi "chartSpec":{"title":"...","subtitle":"...","recommendedType":"bar|horizontal_bar|line|area|donut|pie|stacked_bar","valueFormat":"currency|number|percent","unitLabel":"Rp","categoryLabel":"Bulan","labels":["Mar 2026","Apr 2026"],"series":[{"name":"Pendapatan","values":[9147029581,9795715088]}],"insightSummary":"1 kalimat poin utama presentasi"} apabila pengguna secara eksplisit meminta diagram, grafik, chart, atau bahan presentasi.`;
+Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "isConversational": true untuk sapaan/pertanyaan umum kemampuan asisten. Set "usedAssetData": true jika jawaban memakai data aset/maintenance perusahaan, set "usedErpData": true jika jawaban memakai data live ERP, dan hanya menyertakan sopId yang benar-benar ada di KUTIPAN SOP. Isi "followUpPrompts" dengan 2-3 saran pertanyaan lanjutan singkat (maks. 75 karakter) sesuai bahasa output aktif. Set "showVisual": true dan isi "visualPageNumbers" HANYA jika pengguna meminta contoh gambar/menu/screenshot/diagram alur SOP. Set "chartSpec": null secara default; HANYA isi "chartSpec":{"title":"...","subtitle":"...","recommendedType":"bar|horizontal_bar|line|area|donut|pie|stacked_bar","valueFormat":"currency|number|percent","unitLabel":"Rp","categoryLabel":"...","labels":["Mar 2026","Apr 2026"],"series":[{"name":"...","values":[9147029581,9795715088]}],"insightSummary":"1 sentence presentation takeaway"} apabila pengguna secara eksplisit meminta diagram, grafik, chart, atau bahan presentasi.`;
 
   const ai = getAiClient();
 
@@ -1582,8 +1646,11 @@ Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "is
     }
 
     if (!parsedMeta) {
-      const notFound = answerMarkdown.toLowerCase().startsWith('saya tidak menemukan ini di sop yang ada');
       const answerLower = answerMarkdown.toLowerCase();
+      const notFound =
+        answerLower.startsWith('saya tidak menemukan ini di sop yang ada') ||
+        answerLower.startsWith('i could not find this in the available sops') ||
+        answerMarkdown.startsWith('現在のSOPには該当する情報が見つかりませんでした');
       const inferredCitations: Partial<CitationSource>[] = [];
       for (const item of topScored) {
         const matchedDoc = item.chunk.docNumber && answerLower.includes(item.chunk.docNumber.toLowerCase());
@@ -1632,7 +1699,8 @@ Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "is
       topScored,
       question,
       Boolean(assetMaintenanceContext),
-      Boolean(erpStockContext)
+      Boolean(erpStockContext),
+      effectiveLocale
     );
   };
 

@@ -186,7 +186,7 @@ export const PendingSummaryToast: React.FC<{
     <div
       role="status"
       aria-live="polite"
-      className={`fixed bottom-5 right-5 z-50 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl bg-[var(--surface)] border ${borderTone} shadow-[var(--modal-shadow)] dark:shadow-2xl p-4`}
+      className={`fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 right-3.5 lg:right-5 z-50 w-[360px] max-w-[calc(100vw-1.75rem)] rounded-2xl lg:rounded-xl bg-[var(--surface)] border ${borderTone} shadow-[var(--modal-shadow)] dark:shadow-2xl p-4`}
     >
       <div className="flex items-start gap-3">
         <div className={`mt-0.5 shrink-0 ${iconTone}`}>

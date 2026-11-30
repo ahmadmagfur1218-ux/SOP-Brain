@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { useI18n } from '../lib/i18n';
 import type {
   AiChartSpec,
   ChartColorPalette,
@@ -53,6 +54,99 @@ import {
   exportChartSlidePng,
   formatChartValue,
 } from '../lib/chartDataExtractor';
+
+type TrFn = (id: string, en: string, ja?: string) => string;
+
+function getLocalizedChartTypeMeta(
+  type: ChartType,
+  tr: TrFn
+): { label: string; shortLabel: string; description: string } {
+  switch (type) {
+    case 'bar':
+      return {
+        label: tr('Diagram Batang', 'Bar Chart', '棒グラフ'),
+        shortLabel: tr('Batang', 'Bar', '棒'),
+        description: tr(
+          'Perbandingan nilai antar kategori atau periode',
+          'Compare values across categories or periods',
+          'カテゴリや期間ごとの値を比較'
+        ),
+      };
+    case 'horizontal_bar':
+      return {
+        label: tr('Batang Horizontal', 'Horizontal Bar', '横棒グラフ'),
+        shortLabel: tr('Horizontal', 'Horizontal', '横棒'),
+        description: tr(
+          'Ideal untuk ranking atau nama kategori yang panjang',
+          'Ideal for rankings or long category labels',
+          'ランキングや長いカテゴリ名に最適'
+        ),
+      };
+    case 'line':
+      return {
+        label: tr('Diagram Garis', 'Line Chart', '折れ線グラフ'),
+        shortLabel: tr('Garis', 'Line', '折れ線'),
+        description: tr(
+          'Menunjukkan tren perubahan dari waktu ke waktu',
+          'Shows trends and changes over time',
+          '時系列の推移・トレンドを表示'
+        ),
+      };
+    case 'area':
+      return {
+        label: tr('Diagram Area', 'Area Chart', '面グラフ'),
+        shortLabel: tr('Area', 'Area', '面'),
+        description: tr(
+          'Menekankan volume dan pertumbuhan tren',
+          'Emphasizes volume and cumulative growth trends',
+          'ボリュームとトレンドの成長を強調'
+        ),
+      };
+    case 'donut':
+      return {
+        label: tr('Diagram Donat', 'Donut Chart', 'ドーナツグラフ'),
+        shortLabel: tr('Donat', 'Donut', 'ドーナツ'),
+        description: tr(
+          'Menunjukkan proporsi kontribusi dengan total di tengah',
+          'Shows share proportions with total in the center',
+          '中央に合計を表示した構成比グラフ'
+        ),
+      };
+    case 'pie':
+      return {
+        label: tr('Diagram Lingkaran', 'Pie Chart', '円グラフ'),
+        shortLabel: tr('Lingkaran', 'Pie', '円'),
+        description: tr(
+          'Distribusi persentase bagian terhadap keseluruhan',
+          'Percentage distribution of parts to the whole',
+          '全体に対する各項目の割合分布'
+        ),
+      };
+    case 'stacked_bar':
+      return {
+        label: tr('Batang Tumpuk', 'Stacked Bar', '積み上げ棒グラフ'),
+        shortLabel: tr('Tumpuk', 'Stacked', '積み上げ'),
+        description: tr(
+          'Komposisi total multi-seri per kategori/periode',
+          'Multi-series total composition per category/period',
+          'カテゴリ・期間ごとの複数系列の構成内訳'
+        ),
+      };
+  }
+}
+
+function getLocalizedPaletteLabel(palette: ChartColorPalette, tr: TrFn): string {
+  switch (palette) {
+    case 'corporate':
+      return tr('Korporat Biru', 'Corporate Blue', 'コーポレートブルー');
+    case 'emerald':
+      return tr('Finansial Hijau', 'Financial Emerald', 'ファイナンシャルグリーン');
+    case 'boardroom':
+      return tr('Eksekutif Slate', 'Executive Slate', 'エグゼクティブスレート');
+    case 'contrast':
+      return tr('Kontras Proyektor', 'High Contrast', '高コントラスト');
+  }
+}
 
 export interface PresentationChartCardProps {
   mode: 'chat' | 'dashboard';
@@ -213,6 +307,7 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
   isDarkSurface,
   height = 320,
 }) => {
+  const { tr } = useI18n();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [hoveredSeriesPos, setHoveredSeriesPos] = useState<number | null>(null);
 
@@ -237,7 +332,11 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
   if (labels.length === 0 || activeSeries.length === 0) {
     return (
       <div className="flex h-48 items-center justify-center text-sm text-slate-500">
-        Tidak ada data numerik untuk ditampilkan.
+        {tr(
+          'Tidak ada data numerik untuk ditampilkan.',
+          'No numeric data available to display.',
+          '表示できる数値データがありません。'
+        )}
       </div>
     );
   }
@@ -355,7 +454,7 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
                 fontSize="11"
                 fontWeight="600"
               >
-                {activeSlice ? truncateLabel(activeSlice.label, 18) : 'TOTAL'}
+                {activeSlice ? truncateLabel(activeSlice.label, 18) : tr('TOTAL', 'TOTAL', '合計')}
               </text>
               <text
                 x={cx}
@@ -453,7 +552,12 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
                 fill={mutedTextColor}
                 fontSize="11"
               >
-                +{slices.length - 10} item lainnya (lihat Tabel Data)
+                +{slices.length - 10}{' '}
+                {tr(
+                  'item lainnya (lihat Tabel Data)',
+                  'more items (see Data Table)',
+                  '件のその他項目（データ表を参照）'
+                )}
               </text>
             )}
           </g>
@@ -461,7 +565,11 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
 
         {hasNegatives && (
           <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-            Catatan: Proporsi irisan dihitung dari nilai absolut karena terdapat angka negatif.
+            {tr(
+              'Catatan: Proporsi irisan dihitung dari nilai absolut karena terdapat angka negatif.',
+              'Note: Slice proportions are calculated from absolute values because negative numbers are present.',
+              '注: 負の数値が含まれるため、構成比は絶対値をもとに算出しています。'
+            )}
           </p>
         )}
       </div>
@@ -501,7 +609,7 @@ export const InteractiveSvgChart: React.FC<InteractiveSvgChartProps> = ({
           viewBox={`0 0 ${W} ${H}`}
           className="h-auto w-full select-none"
           role="img"
-          aria-label="Diagram Batang Horizontal"
+          aria-label={tr('Diagram Batang Horizontal', 'Horizontal Bar Chart', '横棒グラフ')}
         >
           {/* Vertical Gridlines */}
           {ticks.map((tick) => {
@@ -1062,6 +1170,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
   onPrevSlide,
   onNextSlide,
 }) => {
+  const { tr } = useI18n();
   const modalSvgRef = useRef<SVGSVGElement | null>(null);
   const [slideTheme, setSlideTheme] = useState<'projector_light' | 'executive_dark' | 'follow'>('projector_light');
   const [showDataTable, setShowDataTable] = useState(false);
@@ -1099,17 +1208,17 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
 
   const kpiCards = [
     {
-      label: `Total (${primarySeries?.name || 'Nilai'})`,
+      label: `${tr('Total', 'Total', '合計')} (${primarySeries?.name || tr('Nilai', 'Value', '値')})`,
       value: formatChartValue(insights.total, valueFormat, unitLabel, true),
       hint: formatChartValue(insights.total, valueFormat, unitLabel, false),
     },
     {
-      label: 'Rata-rata',
+      label: tr('Rata-rata', 'Average', '平均'),
       value: formatChartValue(insights.average, valueFormat, unitLabel, true),
       hint: `${insights.count} ${categoryLabel.toLowerCase()}`,
     },
     {
-      label: 'Tertinggi',
+      label: tr('Tertinggi', 'Highest', '最大'),
       value: formatChartValue(insights.maxItem.value, valueFormat, unitLabel, true),
       hint: `${truncateLabel(insights.maxItem.label, 22)}${
         insights.topSharePct !== null ? ` (${insights.topSharePct.toFixed(1)}%)` : ''
@@ -1117,12 +1226,12 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
     },
     insights.trendPct !== null
       ? {
-          label: 'Perubahan Periode',
+          label: tr('Perubahan Periode', 'Period Change', '期間変化'),
           value: `${insights.trendPct >= 0 ? '+' : ''}${insights.trendPct.toFixed(1)}%`,
           hint: `${sortedData.labels[0]} → ${sortedData.labels[sortedData.labels.length - 1]}`,
         }
       : {
-          label: 'Terendah',
+          label: tr('Terendah', 'Lowest', '最小'),
           value: formatChartValue(insights.minItem.value, valueFormat, unitLabel, true),
           hint: truncateLabel(insights.minItem.label, 26),
         },
@@ -1196,7 +1305,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     ? 'border-slate-700 hover:bg-slate-800'
                     : 'border-[var(--border-strong)] hover:bg-[var(--surface)]'
                 }`}
-                title="Slide Sebelumnya (←)"
+                title={tr('Slide Sebelumnya (←)', 'Previous Slide (←)', '前のスライド (←)')}
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -1211,7 +1320,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     ? 'border-slate-700 hover:bg-slate-800'
                     : 'border-[var(--border-strong)] hover:bg-[var(--surface)]'
                 }`}
-                title="Slide Berikutnya (→)"
+                title={tr('Slide Berikutnya (→)', 'Next Slide (→)', '次のスライド (→)')}
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -1226,7 +1335,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                 isDarkSlide ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
-              {subtitle} · Sumber: {sourceLabel}
+              {subtitle} · {tr('Sumber:', 'Source:', '出典:')} {sourceLabel}
             </p>
           </div>
         </div>
@@ -1250,7 +1359,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Slide Putih
+              {tr('Slide Putih', 'Light Slide', 'ライトスライド')}
             </button>
             <button
               type="button"
@@ -1263,7 +1372,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Slide Gelap
+              {tr('Slide Gelap', 'Dark Slide', 'ダークスライド')}
             </button>
           </div>
 
@@ -1279,7 +1388,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
             }`}
           >
             <TableIcon className="h-3.5 w-3.5" />
-            Tabel Data
+            {tr('Tabel Data', 'Data Table', 'データ表')}
           </button>
 
           <button
@@ -1289,7 +1398,9 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
           >
             <Download className="h-3.5 w-3.5" />
-            {exportingPng ? 'Membuat Slide...' : 'Unduh Slide PNG (16:9)'}
+            {exportingPng
+              ? tr('Membuat Slide...', 'Generating Slide...', 'スライド作成中...')
+              : tr('Unduh Slide PNG (16:9)', 'Download Slide PNG (16:9)', 'スライドPNG出力 (16:9)')}
           </button>
 
           <button
@@ -1325,10 +1436,10 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                 ? 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
                 : 'border-[var(--border)] bg-[var(--surface)] text-slate-700 hover:bg-[var(--surface-2)]'
             }`}
-            title="Cetak / Simpan PDF"
+            title={tr('Cetak / Simpan PDF', 'Print / Save PDF', '印刷 / PDF保存')}
           >
             <Printer className="h-3.5 w-3.5" />
-            Cetak
+            {tr('Cetak', 'Print', '印刷')}
           </button>
 
           <button
@@ -1339,10 +1450,10 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                 ? 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
                 : 'border-[var(--border)] bg-[var(--surface)] text-slate-700 hover:bg-[var(--surface-2)]'
             }`}
-            title="Tutup Presentasi (Esc)"
+            title={tr('Tutup Presentasi (Esc)', 'Close Presentation (Esc)', 'プレゼンを閉じる (Esc)')}
           >
             <Minimize2 className="h-3.5 w-3.5" />
-            Tutup
+            {tr('Tutup', 'Close', '閉じる')}
           </button>
         </div>
       </div>
@@ -1357,6 +1468,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
           {CHART_TYPE_OPTIONS.map((opt) => {
             const Icon = getChartIcon(opt.id);
             const active = chartType === opt.id;
+            const meta = getLocalizedChartTypeMeta(opt.id, tr);
             return (
               <button
                 key={opt.id}
@@ -1371,7 +1483,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {opt.shortLabel}
+                {meta.shortLabel}
               </button>
             );
           })}
@@ -1392,7 +1504,12 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
             }`}
           >
             <ArrowUpDown className="h-3 w-3" />
-            Urutan: {sortMode === 'original' ? 'Asli' : sortMode === 'desc' ? 'Tertinggi' : 'Terendah'}
+            {tr('Urutan:', 'Sort:', '並び順:')}{' '}
+            {sortMode === 'original'
+              ? tr('Asli', 'Original', '元の順')
+              : sortMode === 'desc'
+                ? tr('Tertinggi', 'Highest', '降順')
+                : tr('Terendah', 'Lowest', '昇順')}
           </button>
 
           <button
@@ -1407,7 +1524,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
             }`}
           >
             <Hash className="h-3 w-3" />
-            Label Angka
+            {tr('Label Angka', 'Data Labels', '値ラベル')}
           </button>
 
           <div className="flex items-center gap-1">
@@ -1416,7 +1533,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                 key={pKey}
                 type="button"
                 onClick={() => onChangePalette(pKey)}
-                title={CHART_PALETTES[pKey].label}
+                title={getLocalizedPaletteLabel(pKey, tr)}
                 className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
                   palette === pKey
                     ? 'border-[var(--accent)]/40 ring-1 ring-blue-600'
@@ -1478,7 +1595,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                   isDarkSlide ? 'text-slate-400' : 'text-slate-500'
                 }`}
               >
-                Metrik ditampilkan:
+                {tr('Metrik ditampilkan:', 'Displayed metrics:', '表示する指標:')}
               </span>
               {series.map((s, idx) => {
                 const isActive = activeSeriesIndices.includes(idx);
@@ -1545,7 +1662,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     isDarkSlide ? 'border-slate-800' : 'border-[var(--border)]'
                   }`}
                 >
-                  <span>Tabel Rincian Data</span>
+                  <span>{tr('Tabel Rincian Data', 'Data Breakdown Table', 'データ内訳テーブル')}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1558,7 +1675,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
                     }
                     className="text-[var(--accent-text)] hover:underline dark:text-[var(--accent)]"
                   >
-                    Unduh CSV
+                    {tr('Unduh CSV', 'Download CSV', 'CSV出力')}
                   </button>
                 </div>
                 <div className="max-h-[430px] overflow-auto">
@@ -1624,7 +1741,7 @@ export const FullscreenPresentationModal: React.FC<FullscreenPresentationModalPr
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--accent-text)] dark:text-[var(--accent)]">
                 <StickyNote className="h-3.5 w-3.5" />
-                Catatan Presenter
+                {tr('Catatan Presenter', 'Speaker Notes', '発表者ノート')}
               </div>
               <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed">
                 {speakerNotes}
@@ -1656,6 +1773,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
   onReAskAi,
   onRequestDeckAtHere,
 }) => {
+  const { tr } = useI18n();
   const cardSvgRef = useRef<SVGSVGElement | null>(null);
 
   const [chartType, setChartType] = useState<ChartType>(
@@ -1745,7 +1863,15 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 1600);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan diagram.');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal menyimpan perubahan diagram.',
+              'Failed to save chart changes.',
+              'グラフの変更の保存に失敗しました。'
+            )
+      );
     } finally {
       setSavingUpdate(false);
     }
@@ -1810,13 +1936,22 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
         sortMode,
         speakerNotes: speakerNotes.trim(),
         sourceQuestion,
-        sourceLabel: spec.sourceLabel || 'Analisa AI · NARA AI',
+        sourceLabel:
+          spec.sourceLabel || tr('Analisa AI · NARA AI', 'AI Analysis · NARA AI', 'AI分析 · NARA AI'),
         isShared,
       });
       setPinnedJustNow(true);
       setShowPinComposer(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal menyematkan diagram ke Dashboard.');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal menyematkan diagram ke Dashboard.',
+              'Failed to pin chart to Dashboard.',
+              'ダッシュボードへのグラフのピン留めに失敗しました。'
+            )
+      );
     } finally {
       setSavingPin(false);
     }
@@ -1837,7 +1972,15 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 1800);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui info diagram.');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal memperbarui info diagram.',
+              'Failed to update chart details.',
+              'グラフ情報の更新に失敗しました。'
+            )
+      );
     } finally {
       setSavingUpdate(false);
     }
@@ -1848,28 +1991,28 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
     try {
       const kpis = [
         {
-          label: `Total (${primarySeries?.name || 'Nilai'})`,
+          label: `${tr('Total', 'Total', '合計')} (${primarySeries?.name || tr('Nilai', 'Value', '値')})`,
           value: formatChartValue(insights.total, spec.valueFormat, spec.unitLabel, true),
           hint: formatChartValue(insights.total, spec.valueFormat, spec.unitLabel, false),
         },
         {
-          label: 'Rata-rata',
+          label: tr('Rata-rata', 'Average', '平均'),
           value: formatChartValue(insights.average, spec.valueFormat, spec.unitLabel, true),
           hint: `${insights.count} ${spec.categoryLabel.toLowerCase()}`,
         },
         {
-          label: 'Tertinggi',
+          label: tr('Tertinggi', 'Highest', '最大'),
           value: formatChartValue(insights.maxItem.value, spec.valueFormat, spec.unitLabel, true),
           hint: truncateLabel(insights.maxItem.label, 24),
         },
         insights.trendPct !== null
           ? {
-              label: 'Perubahan',
+              label: tr('Perubahan', 'Change', '変化'),
               value: `${insights.trendPct >= 0 ? '+' : ''}${insights.trendPct.toFixed(1)}%`,
               hint: `${sortedData.labels[0]} → ${sortedData.labels[sortedData.labels.length - 1]}`,
             }
           : {
-              label: 'Terendah',
+              label: tr('Terendah', 'Lowest', '最小'),
               value: formatChartValue(insights.minItem.value, spec.valueFormat, spec.unitLabel, true),
               hint: truncateLabel(insights.minItem.label, 24),
             },
@@ -1888,7 +2031,8 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
         svgElement: cardSvgRef.current,
         title,
         subtitle,
-        sourceLabel: spec.sourceLabel || 'NARA AI · Analisa AI',
+        sourceLabel:
+          spec.sourceLabel || tr('NARA AI · Analisa AI', 'NARA AI · AI Analysis', 'NARA AI · AI分析'),
         speakerNotes,
         theme: appDark ? 'dark' : 'light',
         kpis,
@@ -1916,12 +2060,12 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                   {isShared ? (
                     <>
                       <Globe className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                      Tim
+                      {tr('Tim', 'Team', 'チーム')}
                     </>
                   ) : (
                     <>
                       <Lock className="h-3 w-3" />
-                      Pribadi
+                      {tr('Pribadi', 'Private', '個人')}
                     </>
                   )}
                 </span>
@@ -1929,14 +2073,14 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               {savedNotice && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                   <Check className="h-3 w-3" />
-                  Tersimpan
+                  {tr('Tersimpan', 'Saved', '保存済み')}
                 </span>
               )}
             </div>
             <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
               {subtitle}
               {mode === 'dashboard' && pinnedDoc?.ownerName
-                ? ` · Oleh ${pinnedDoc.ownerName}`
+                ? ` · ${tr('Oleh', 'By', '作成:')} ${pinnedDoc.ownerName}`
                 : spec.sourceLabel
                   ? ` · ${spec.sourceLabel}`
                   : ''}
@@ -1952,10 +2096,14 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     type="button"
                     onClick={() => (onOpenDashboard ? onOpenDashboard() : setShowPinComposer((v) => !v))}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-200 bg-[var(--success-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--success)] transition hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
-                    title="Lihat diagram di Dashboard Presentasi"
+                    title={tr(
+                      'Lihat diagram di Dashboard Presentasi',
+                      'View chart on Presentation Dashboard',
+                      'プレゼンダッシュボードでグラフを見る'
+                    )}
                   >
                     <Check className="h-3.5 w-3.5" />
-                    Terpin
+                    {tr('Terpin', 'Pinned', 'ピン留め済み')}
                     {onOpenDashboard && <ExternalLink className="h-3 w-3 opacity-75" />}
                   </button>
                 ) : (
@@ -1963,10 +2111,14 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     type="button"
                     onClick={() => setShowPinComposer((v) => !v)}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--accent)] text-[var(--on-accent)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)]"
-                    title="Sematkan diagram ini ke Dashboard Presentasi"
+                    title={tr(
+                      'Sematkan diagram ini ke Dashboard Presentasi',
+                      'Pin this chart to Presentation Dashboard',
+                      'このグラフをプレゼンダッシュボードにピン留め'
+                    )}
                   >
                     <Pin className="h-3.5 w-3.5" />
-                    Pin ke Dashboard
+                    {tr('Pin ke Dashboard', 'Pin to Dashboard', 'ダッシュボードに固定')}
                   </button>
                 )}
               </>
@@ -1978,10 +2130,14 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                 onRequestDeckAtHere ? onRequestDeckAtHere() : setIsFullscreen(true)
               }
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-[var(--surface-2)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              title="Buka Mode Presentasi Layar Penuh"
+              title={tr(
+                'Buka Mode Presentasi Layar Penuh',
+                'Open Fullscreen Presentation Mode',
+                '全画面プレゼンモードを開く'
+              )}
             >
               <Maximize2 className="h-3.5 w-3.5" />
-              Maximize
+              {tr('Layar Penuh', 'Fullscreen', '全画面')}
             </button>
 
             <button
@@ -1989,7 +2145,11 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               onClick={handleDownloadSlidePng}
               disabled={exportingPng}
               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-[var(--surface-2)] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              title="Unduh Slide Presentasi PNG 1920×1080 (16:9)"
+              title={tr(
+                'Unduh Slide Presentasi PNG 1920×1080 (16:9)',
+                'Download Presentation Slide PNG 1920×1080 (16:9)',
+                'プレゼンスライドPNG (1920×1080・16:9) をダウンロード'
+              )}
             >
               <Download className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Slide PNG</span>
@@ -2011,7 +2171,11 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                 })
               }
               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-[var(--surface-2)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              title="Ekspor data grafik ke Excel (.xlsx)"
+              title={tr(
+                'Ekspor data grafik ke Excel (.xlsx)',
+                'Export chart data to Excel (.xlsx)',
+                'グラフデータをExcel (.xlsx) に出力'
+              )}
             >
               <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               <span className="hidden sm:inline">Excel</span>
@@ -2028,7 +2192,11 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                         ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] dark:bg-[var(--accent-soft)] dark:text-[var(--accent)]'
                         : 'border-[var(--border)] text-slate-600 hover:bg-[var(--surface-2)] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
                     }`}
-                    title="Edit Judul, Catatan Presenter & Akses Tim"
+                    title={tr(
+                      'Edit Judul, Catatan Presenter & Akses Tim',
+                      'Edit Title, Speaker Notes & Team Access',
+                      'タイトル・発表者ノート・チーム共有を編集'
+                    )}
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                   </button>
@@ -2039,7 +2207,11 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     type="button"
                     onClick={() => onReAskAi(pinnedDoc.sourceQuestion)}
                     className="rounded-md border border-[var(--border)] p-1.5 text-slate-600 transition hover:bg-[var(--surface-2)] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                    title="Tanya Ulang di AI untuk Perbarui Data Terbaru"
+                    title={tr(
+                      'Tanya Ulang di AI untuk Perbarui Data Terbaru',
+                      'Re-ask AI to Refresh Latest Data',
+                      'AIに再質問して最新データへ更新'
+                    )}
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
@@ -2052,7 +2224,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                       disabled={!canMoveUp}
                       onClick={() => onMoveOrder(pinnedDoc.id, 'up')}
                       className="p-1.5 text-slate-600 transition hover:bg-[var(--surface-2)] disabled:opacity-30 dark:text-slate-300 dark:hover:bg-slate-800"
-                      title="Geser Urutan Naik"
+                      title={tr('Geser Urutan Naik', 'Move Up', '上へ移動')}
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
                     </button>
@@ -2061,7 +2233,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                       disabled={!canMoveDown}
                       onClick={() => onMoveOrder(pinnedDoc.id, 'down')}
                       className="border-l border-[var(--border)] p-1.5 text-slate-600 transition hover:bg-[var(--surface-2)] disabled:opacity-30 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                      title="Geser Urutan Turun"
+                      title={tr('Geser Urutan Turun', 'Move Down', '下へ移動')}
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
                     </button>
@@ -2073,7 +2245,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     type="button"
                     onClick={() => setConfirmDelete(true)}
                     className="rounded-md border border-[var(--border)] p-1.5 text-slate-500 transition hover:border-red-300 hover:text-red-600 dark:border-slate-700 dark:text-slate-400 dark:hover:border-red-800 dark:hover:text-red-400 cursor-pointer"
-                    title="Lepas Pin dari Dashboard"
+                    title={tr('Lepas Pin dari Dashboard', 'Unpin from Dashboard', 'ダッシュボードから削除')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -2086,27 +2258,39 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
         {/* Delete Confirmation Popup Modal */}
         <DeleteConfirmModal
           open={Boolean(confirmDelete && pinnedDoc && onDeletePinned)}
-          title="Lepas Diagram dari Dashboard?"
+          title={tr(
+            'Lepas Diagram dari Dashboard?',
+            'Unpin Chart from Dashboard?',
+            'ダッシュボードからグラフを外しますか？'
+          )}
           description={
             pinnedDoc ? (
               <>
-                Diagram <strong>{pinnedDoc.title}</strong> akan dihapus dari Dashboard Presentasi
-                Eksekutif.
+                {tr('Diagram', 'Chart', 'グラフ')} <strong>{pinnedDoc.title}</strong>{' '}
+                {tr(
+                  'akan dihapus dari Dashboard Presentasi Eksekutif.',
+                  'will be removed from the Executive Presentation Dashboard.',
+                  'はエグゼクティブプレゼンダッシュボードから削除されます。'
+                )}
               </>
             ) : null
           }
           details={
             pinnedDoc
               ? [
-                  { label: 'Judul Diagram', value: pinnedDoc.title },
+                  { label: tr('Judul Diagram', 'Chart Title', 'グラフタイトル'), value: pinnedDoc.title },
                   ...(pinnedDoc.subtitle
-                    ? [{ label: 'Subjudul', value: pinnedDoc.subtitle }]
+                    ? [{ label: tr('Subjudul', 'Subtitle', 'サブタイトル'), value: pinnedDoc.subtitle }]
                     : []),
                 ]
               : undefined
           }
-          warningNote="Anda dapat menyematkan ulang diagram serupa kapan saja dari Ask AI."
-          confirmLabel="Ya, Lepas Pin"
+          warningNote={tr(
+            'Anda dapat menyematkan ulang diagram serupa kapan saja dari Ask AI.',
+            'You can pin a similar chart again anytime from Ask AI.',
+            'Ask AIからいつでも同様のグラフを再度ピン留めできます。'
+          )}
+          confirmLabel={tr('Ya, Lepas Pin', 'Yes, Unpin', 'はい、解除する')}
           loading={deletingPin}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={async () => {
@@ -2127,7 +2311,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Judul Slide / Diagram
+                  {tr('Judul Slide / Diagram', 'Slide / Chart Title', 'スライド・グラフのタイトル')}
                 </label>
                 <input
                   type="text"
@@ -2139,7 +2323,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Subjudul / Periode
+                  {tr('Subjudul / Periode', 'Subtitle / Period', 'サブタイトル・期間')}
                 </label>
                 <input
                   type="text"
@@ -2151,14 +2335,22 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Catatan Presenter / Poin Kunci Presentasi (opsional)
+                  {tr(
+                    'Catatan Presenter / Poin Kunci Presentasi (opsional)',
+                    'Speaker Notes / Key Presentation Takeaways (optional)',
+                    '発表者ノート・プレゼン要点（任意）'
+                  )}
                 </label>
                 <textarea
                   value={speakerNotes}
                   onChange={(e) => setSpeakerNotes(e.target.value)}
                   rows={2}
                   maxLength={1500}
-                  placeholder="Contoh: Penjualan memuncak pada bulan Juni (+47% dari Maret); fokus perbaikan piutang jatuh tempo."
+                  placeholder={tr(
+                    'Contoh: Penjualan memuncak pada bulan Juni (+47% dari Maret); fokus perbaikan piutang jatuh tempo.',
+                    'Example: Sales peaked in June (+47% vs March); focus on collecting overdue receivables.',
+                    '例: 6月に売上がピーク（3月比+47%）。期限超過売掛金の回収に注力。'
+                  )}
                   className="mt-1 w-full rounded-md border border-[var(--border-strong)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-slate-900 focus:border-[var(--accent)]/40 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -2172,7 +2364,13 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                   onChange={(e) => setIsShared(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-[var(--border-strong)] text-[var(--accent-text)]"
                 />
-                <span>Bagikan ke Dashboard Tim / Manajemen (semua pengguna dapat melihat)</span>
+                <span>
+                  {tr(
+                    'Bagikan ke Dashboard Tim / Manajemen (semua pengguna dapat melihat)',
+                    'Share to Team / Management Dashboard (visible to all users)',
+                    'チーム・経営ダッシュボードに共有（全ユーザーが閲覧可能）'
+                  )}
+                </span>
               </label>
 
               <div className="flex items-center gap-2">
@@ -2185,7 +2383,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-[var(--surface-2)] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
                 >
                   <X className="h-3.5 w-3.5" />
-                  Batal
+                  {tr('Batal', 'Cancel', 'キャンセル')}
                 </button>
                 {showPinComposer ? (
                   <button
@@ -2195,7 +2393,9 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
                   >
                     <Pin className="h-3.5 w-3.5" />
-                    {savingPin ? 'Menyematkan...' : 'Simpan ke Dashboard'}
+                    {savingPin
+                      ? tr('Menyematkan...', 'Pinning...', '固定中...')
+                      : tr('Simpan ke Dashboard', 'Save to Dashboard', 'ダッシュボードに保存')}
                   </button>
                 ) : (
                   <button
@@ -2205,7 +2405,9 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
                   >
                     <Save className="h-3.5 w-3.5" />
-                    {savingUpdate ? 'Menyimpan...' : 'Simpan Perubahan'}
+                    {savingUpdate
+                      ? tr('Menyimpan...', 'Saving...', '保存中...')
+                      : tr('Simpan Perubahan', 'Save Changes', '変更を保存')}
                   </button>
                 )}
               </div>
@@ -2225,12 +2427,13 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             {CHART_TYPE_OPTIONS.map((opt) => {
               const Icon = getChartIcon(opt.id);
               const active = chartType === opt.id;
+              const meta = getLocalizedChartTypeMeta(opt.id, tr);
               return (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => handleSelectChartType(opt.id)}
-                  title={`${opt.label} — ${opt.description}`}
+                  title={`${meta.label} — ${meta.description}`}
                   className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium transition ${
                     active
                       ? 'bg-slate-900 text-white dark:bg-[var(--accent)] dark:text-[var(--on-accent)] dark:text-white'
@@ -2238,7 +2441,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
-                  <span>{opt.shortLabel}</span>
+                  <span>{meta.shortLabel}</span>
                 </button>
               );
             })}
@@ -2248,17 +2451,25 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             <button
               type="button"
               onClick={handleCycleSortMode}
-              title="Ubah urutan nilai"
+              title={tr('Ubah urutan nilai', 'Change sort order', '並び順を変更')}
               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-[var(--surface-2)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
             >
               <ArrowUpDown className="h-3 w-3" />
-              {sortMode === 'original' ? 'Asli' : sortMode === 'desc' ? 'Tertinggi' : 'Terendah'}
+              {sortMode === 'original'
+                ? tr('Asli', 'Original', '元の順')
+                : sortMode === 'desc'
+                  ? tr('Tertinggi', 'Highest', '降順')
+                  : tr('Terendah', 'Lowest', '昇順')}
             </button>
 
             <button
               type="button"
               onClick={handleToggleDataLabels}
-              title="Tampilkan / sembunyikan angka di grafik"
+              title={tr(
+                'Tampilkan / sembunyikan angka di grafik',
+                'Show / hide chart value labels',
+                'グラフの値ラベルを表示 / 非表示'
+              )}
               className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                 showDataLabels
                   ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] dark:border-blue-900 dark:bg-[var(--accent-soft)] dark:text-[var(--accent)]'
@@ -2266,13 +2477,17 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               }`}
             >
               <Hash className="h-3 w-3" />
-              Angka
+              {tr('Angka', 'Labels', '数値')}
             </button>
 
             <button
               type="button"
               onClick={() => setShowCardTable((v) => !v)}
-              title="Lihat data dalam bentuk tabel"
+              title={tr(
+                'Lihat data dalam bentuk tabel',
+                'View data as table',
+                'データを表形式で表示'
+              )}
               className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                 showCardTable
                   ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)] dark:border-blue-900 dark:bg-[var(--accent-soft)] dark:text-[var(--accent)]'
@@ -2280,14 +2495,14 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
               }`}
             >
               <TableIcon className="h-3 w-3" />
-              Tabel
+              {tr('Tabel', 'Table', '表')}
             </button>
 
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowPaletteMenu((v) => !v)}
-                title="Pilih palet warna korporat"
+                title={tr('Pilih palet warna korporat', 'Choose color palette', 'カラーパレットを選択')}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-[var(--surface-2)] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
               >
                 <Palette className="h-3 w-3" />
@@ -2309,7 +2524,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                           : 'text-slate-700 hover:bg-[var(--surface-2)] dark:text-slate-300 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <span>{CHART_PALETTES[pKey].label}</span>
+                      <span>{getLocalizedPaletteLabel(pKey, tr)}</span>
                       <span className="flex items-center gap-0.5">
                         {CHART_PALETTES[pKey].colors.slice(0, 3).map((c, ci) => (
                           <span
@@ -2331,7 +2546,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
         <div className="grid grid-cols-2 divide-x divide-y divide-slate-100 border-b border-slate-100 text-xs sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800/80 dark:border-slate-800/80">
           <div className="px-4 py-2.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Total ({truncateLabel(primarySeries?.name || 'Nilai', 16)})
+              {tr('Total', 'Total', '合計')} ({truncateLabel(primarySeries?.name || tr('Nilai', 'Value', '値'), 16)})
             </span>
             <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
               {formatChartValue(insights.total, spec.valueFormat, spec.unitLabel, true)}
@@ -2339,7 +2554,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
           </div>
           <div className="px-4 py-2.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Rata-rata
+              {tr('Rata-rata', 'Average', '平均')}
             </span>
             <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
               {formatChartValue(insights.average, spec.valueFormat, spec.unitLabel, true)}
@@ -2347,7 +2562,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
           </div>
           <div className="px-4 py-2.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Tertinggi
+              {tr('Tertinggi', 'Highest', '最大')}
             </span>
             <p className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
               {formatChartValue(insights.maxItem.value, spec.valueFormat, spec.unitLabel, true)}
@@ -2365,7 +2580,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             {insights.trendPct !== null ? (
               <>
                 <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Tren Periode
+                  {tr('Tren Periode', 'Period Trend', '期間トレンド')}
                 </span>
                 <p
                   className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
@@ -2384,7 +2599,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             ) : (
               <>
                 <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Terendah
+                  {tr('Terendah', 'Lowest', '最小')}
                 </span>
                 <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
                   {formatChartValue(insights.minItem.value, spec.valueFormat, spec.unitLabel, true)}
@@ -2423,7 +2638,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
             })}
             {(chartType === 'pie' || chartType === 'donut') && activeSeriesIndices.length > 1 && (
               <span className="text-[11px] text-slate-400">
-                (Menampilkan metrik pertama: {spec.series[activeSeriesIndices[0]]?.name})
+                ({tr('Menampilkan metrik pertama:', 'Showing first metric:', '最初の指標を表示:')} {spec.series[activeSeriesIndices[0]]?.name})
               </span>
             )}
           </div>
@@ -2451,7 +2666,8 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
           <div className="border-t border-[var(--border)] px-4 py-3 dark:border-slate-800">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-700 dark:text-slate-300">
-                Rincian Data ({sortedData.labels.length} baris)
+                {tr('Rincian Data', 'Data Breakdown', 'データ内訳')} ({sortedData.labels.length}{' '}
+                {tr('baris', 'rows', '行')})
               </span>
               <button
                 type="button"
@@ -2465,7 +2681,7 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
                 }
                 className="font-medium text-[var(--accent-text)] hover:underline dark:text-[var(--accent)]"
               >
-                Ekspor CSV
+                {tr('Ekspor CSV', 'Export CSV', 'CSV出力')}
               </button>
             </div>
             <div className="max-h-56 overflow-auto rounded-lg border border-[var(--border)] dark:border-slate-800">
@@ -2526,7 +2742,9 @@ export const PresentationChartCard: React.FC<PresentationChartCardProps> = ({
         onClose={() => setIsFullscreen(false)}
         title={title}
         subtitle={subtitle}
-        sourceLabel={spec.sourceLabel || 'NARA AI · Analisa AI'}
+        sourceLabel={
+          spec.sourceLabel || tr('NARA AI · Analisa AI', 'NARA AI · AI Analysis', 'NARA AI · AI分析')
+        }
         categoryLabel={spec.categoryLabel}
         labels={spec.labels}
         series={spec.series}
