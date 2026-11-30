@@ -1,10 +1,37 @@
-import * as pdfjsLib from 'pdfjs-dist';
+import type * as PdfjsModule from 'pdfjs-dist';
 import type { SopAttachmentVisualPage } from '../types/sop';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+let cachedPdfJsPromise: Promise<typeof PdfjsModule> | null = null;
+
+async function loadPdfJs(): Promise<typeof PdfjsModule> {
+  if (!cachedPdfJsPromise) {
+    cachedPdfJsPromise = (async () => {
+      // Guard older browsers (Safari < 18.4, Chrome/WebView < 122, Firefox < 131)
+      // that lack the ES2025 global Iterator object before pdfjs evaluates.
+      if (typeof (globalThis as Record<string, unknown>).Iterator === 'undefined') {
+        const ArrayIteratorProto = Object.getPrototypeOf([][Symbol.iterator]());
+        const IteratorProto = ArrayIteratorProto
+          ? Object.getPrototypeOf(ArrayIteratorProto)
+          : {};
+        (globalThis as Record<string, unknown>).Iterator = {
+          prototype: IteratorProto || {},
+        };
+      }
+      const mod = (await import(
+        'pdfjs-dist/legacy/build/pdf.mjs'
+      )) as unknown as typeof PdfjsModule;
+      mod.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+        import.meta.url
+      ).toString();
+      return mod;
+    })().catch((err) => {
+      cachedPdfJsPromise = null;
+      throw err;
+    });
+  }
+  return cachedPdfJsPromise;
+}
 
 export interface PdfVisualExtractResult {
   totalPages: number;
@@ -69,8 +96,9 @@ function isChromaticPixel(r: number, g: number, b: number): boolean {
  * Extract horizontal text lines in canvas pixel coordinates using pdfjs viewport transform.
  */
 async function extractCanvasTextLines(
-  page: pdfjsLib.PDFPageProxy,
-  viewport: pdfjsLib.PageViewport
+  pdfjsLib: typeof PdfjsModule,
+  page: PdfjsModule.PDFPageProxy,
+  viewport: PdfjsModule.PageViewport
 ): Promise<TextLine[]> {
   try {
     const textContent = await page.getTextContent();
@@ -632,9 +660,10 @@ export async function extractPdfVisualPages(
   const maxFigures = options?.maxPages ?? MAX_DEFAULT_PAGES;
   const maxTotalBytes = options?.maxTotalBytes ?? MAX_TOTAL_IMAGE_BYTES;
 
-  let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
-  let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+  let pdfDoc: PdfjsModule.PDFDocumentProxy | null = null;
+  let loadingTask: PdfjsModule.PDFDocumentLoadingTask | null = null;
   try {
+    const pdfjsLib = await loadPdfJs();
     const buffer = await file.arrayBuffer();
     loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
@@ -734,7 +763,7 @@ export async function extractPdfVisualPages(
       });
       await renderTask.promise;
 
-      const textLines = await extractCanvasTextLines(page, viewport);
+      const textLines = await extractCanvasTextLines(pdfjsLib, page, viewport);
       const imageCoordinates =
         (page as unknown as { imageCoordinates?: ArrayLike<number> | null })
           .imageCoordinates ??

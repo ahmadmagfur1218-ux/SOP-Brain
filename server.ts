@@ -1,6 +1,8 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import multer from 'multer';
@@ -1929,8 +1931,93 @@ async function startServer() {
     });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const gzipCache = new Map<string, { data: Buffer; contentType: string }>();
+    const compressibleMimeByExt: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+    };
+
+    // Serve gzip-compressed JS/CSS/SVG/JSON assets for fast loading on external/mobile networks
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      if (!acceptEncoding.includes('gzip')) {
+        next();
+        return;
+      }
+      const ext = path.extname(req.path).toLowerCase();
+      const contentType = compressibleMimeByExt[ext];
+      if (!contentType) {
+        next();
+        return;
+      }
+      const safeRelPath = path.normalize(req.path).replace(/^(\.\.(\/|\\|$))+/, '');
+      const fullPath = path.join(distPath, safeRelPath);
+      if (!fullPath.startsWith(distPath) || !fs.existsSync(fullPath)) {
+        next();
+        return;
+      }
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) {
+          next();
+          return;
+        }
+        const cacheKey = `${fullPath}:${stat.mtimeMs}:${stat.size}`;
+        let cached = gzipCache.get(cacheKey);
+        if (!cached) {
+          const raw = fs.readFileSync(fullPath);
+          const compressed = zlib.gzipSync(raw, { level: 6 });
+          if (gzipCache.size >= 40) {
+            gzipCache.clear();
+          }
+          cached = { data: compressed, contentType };
+          gzipCache.set(cacheKey, cached);
+        }
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader(
+          'Cache-Control',
+          req.path.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=3600'
+        );
+        res.setHeader('Content-Length', String(cached.data.length));
+        if (req.method === 'HEAD') {
+          res.status(200).end();
+        } else {
+          res.status(200).send(cached.data);
+        }
+      } catch {
+        next();
+      }
+    });
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+
+    // Never return index.html for missing hashed /assets/* files (prevents MIME-type blank screens)
+    app.use('/assets', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
+
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

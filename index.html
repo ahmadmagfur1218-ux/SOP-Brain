@@ -46,7 +46,51 @@
     </script>
   </head>
   <body class="bg-[var(--bg)] text-[var(--text)] antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--text)]">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="nara-boot-loader"
+        style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:'Plus Jakarta Sans',system-ui,-apple-system,sans-serif;text-align:center;"
+      >
+        <div style="max-width:360px;">
+          <div style="font-size:15px;font-weight:600;color:#2dd4bf;letter-spacing:0.02em;">NARA AI</div>
+          <div id="nara-boot-status" style="margin-top:8px;font-size:13px;color:#94a3b8;line-height:1.5;">
+            Memuat aplikasi...
+          </div>
+          <button
+            id="nara-boot-reload"
+            type="button"
+            onclick="window.location.reload()"
+            style="display:none;margin-top:14px;padding:8px 16px;border-radius:8px;border:none;background:#0d7678;color:#fff;font-size:12px;font-weight:600;cursor:pointer;"
+          >
+            Muat Ulang
+          </button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function showBootError(msg) {
+          var statusEl = document.getElementById('nara-boot-status');
+          var reloadEl = document.getElementById('nara-boot-reload');
+          if (statusEl) {
+            statusEl.textContent = 'Gagal memuat aplikasi: ' + (msg || 'Periksa koneksi atau perbarui browser Anda.');
+            statusEl.style.color = '#f87171';
+          }
+          if (reloadEl) reloadEl.style.display = 'inline-block';
+        }
+        window.addEventListener('error', function (ev) {
+          if (document.getElementById('nara-boot-loader')) {
+            showBootError(ev && ev.message ? ev.message : 'Script gagal dimuat');
+          }
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (document.getElementById('nara-boot-loader')) {
+            var reason = ev && ev.reason;
+            showBootError(reason && reason.message ? reason.message : String(reason || 'Gagal inisialisasi'));
+          }
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
