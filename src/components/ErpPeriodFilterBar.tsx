@@ -72,7 +72,7 @@ export const ErpPeriodFilterBar: React.FC<ErpPeriodFilterBarProps> = ({
   onReset,
   onRefresh,
 }) => {
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
 
   const minYm = useMemo(() => parseYmd(minDate) || { year: 2026, month: 3 }, [minDate]);
   const currentYear = new Date().getFullYear();
@@ -371,7 +371,9 @@ export const ErpPeriodFilterBar: React.FC<ErpPeriodFilterBarProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent)]/35 text-xs">
           <div className="flex items-center gap-1.5 text-[var(--text)] min-w-0">
             <Search className="w-3.5 h-3.5 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
-            <span className="text-[var(--text-muted)]">Filter pencarian aktif:</span>
+            <span className="text-[var(--text-muted)]">
+              {tr('Filter pencarian aktif:', 'Active search filter:', '有効な検索フィルター:')}
+            </span>
             <span className="font-mono font-semibold text-[var(--text)] truncate">
               {appliedSearchValue}
             </span>
@@ -389,7 +391,7 @@ export const ErpPeriodFilterBar: React.FC<ErpPeriodFilterBarProps> = ({
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <X className="w-3 h-3" />
-            <span>Tampilkan Semua Data</span>
+            <span>{tr('Tampilkan Semua Data', 'Show All Data', 'すべてのデータを表示')}</span>
           </button>
         </div>
       )}

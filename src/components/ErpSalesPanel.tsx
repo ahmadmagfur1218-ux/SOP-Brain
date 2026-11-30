@@ -200,7 +200,7 @@ export function ErpSalesPanel({
   pendingNavTarget,
   onClearPendingNav,
 }: ErpSalesPanelProps) {
-  const { t } = useI18n();
+  const { t, tr, localeTag, formatNumber } = useI18n();
   const [data, setData] = useState<ErpSalesQueryResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -373,16 +373,28 @@ export function ErpSalesPanel({
             cache: 'no-store',
             headers: { Authorization: `Bearer ${token}` },
           },
-          'Gagal memuat data Sales ERP (m5_*).'
+          tr(
+            'Gagal memuat data Penjualan ERP.',
+            'Failed to load ERP Sales data.',
+            'ERP販売データの読み込みに失敗しました。'
+          )
         );
         setData(json);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data Sales ERP.');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal memuat data Penjualan ERP.',
+                'Failed to load ERP Sales data.',
+                'ERP販売データの読み込みに失敗しました。'
+              )
+        );
       } finally {
         setLoading(false);
       }
     },
-    [idToken]
+    [idToken, tr]
   );
 
   useEffect(() => {
@@ -466,7 +478,7 @@ export function ErpSalesPanel({
 
   if (errorMsg && !data) {
     if (isAccessDeniedError(errorMsg)) {
-      return <AccessDeniedView compact menuLabel="Sales & Penjualan" />;
+      return <AccessDeniedView compact menuLabel={t('menu.erpSales')} />;
     }
     const needsUpgrade = /404|Endpoint tidak ditemukan|\/sales/i.test(errorMsg);
     return (
@@ -474,11 +486,21 @@ export function ErpSalesPanel({
         <div className="flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-semibold">Data Penjualan ERP belum dapat dimuat</p>
+            <p className="font-semibold">
+              {tr(
+                'Data Penjualan ERP belum dapat dimuat',
+                'ERP Sales data could not be loaded',
+                'ERP販売データを読み込めませんでした'
+              )}
+            </p>
             <p className="leading-relaxed">{errorMsg}</p>
             {needsUpgrade && (
               <p className="leading-relaxed text-rose-800 dark:text-rose-300">
-                Bridge lokal di PC Anda masih versi lama. Unduh <code>erp-mysql-bridge.mjs</code> versi terbaru di bawah ini agar modul Penjualan aktif.
+                {tr(
+                  'Bridge lokal di server Anda masih versi lama. Unduh erp-mysql-bridge.mjs versi terbaru di bawah ini agar modul Penjualan aktif.',
+                  'Your local ERP bridge is running an older version. Download the latest erp-mysql-bridge.mjs below to enable the Sales module.',
+                  'ローカルERPブリッジのバージョンが古いため、最新の erp-mysql-bridge.mjs をダウンロードして販売モジュールを有効にしてください。'
+                )}
               </p>
             )}
           </div>
@@ -490,7 +512,7 @@ export function ErpSalesPanel({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Unduh erp-mysql-bridge.mjs (v2)</span>
+            <span>{t('erp.downloadBridge')}</span>
           </button>
           <button
             type="button"
@@ -498,7 +520,7 @@ export function ErpSalesPanel({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-lg cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Coba Lagi</span>
+            <span>{tr('Coba Lagi', 'Try Again', '再試行')}</span>
           </button>
         </div>
       </div>
@@ -519,19 +541,32 @@ export function ErpSalesPanel({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total Omzet Aktif (≥ Mar 2026)
+            {tr(
+              'Total Omzet Aktif (≥ Mar 2026)',
+              'Total Active Revenue (≥ Mar 2026)',
+              '有効売上合計（2026年3月以降）'
+            )}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
             {fmtIdr(data.kpi.totalRevenue)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {data.kpi.invoiceCount.toLocaleString('id-ID')} faktur (tanpa Reject/Delete)
+            {formatNumber(data.kpi.invoiceCount)}{' '}
+            {tr(
+              'faktur (tanpa Reject/Delete)',
+              'invoices (excl. Rejected/Deleted)',
+              '件の請求書（却下・削除除く）'
+            )}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Piutang Belum Lunas (Kumulatif)
+            {tr(
+              'Piutang Belum Lunas (Kumulatif)',
+              'Unpaid Receivables (Cumulative)',
+              '未回収売掛金（累計）'
+            )}
           </p>
           <p
             className={`mt-1 font-mono tabular-nums text-xl font-bold ${
@@ -543,53 +578,83 @@ export function ErpSalesPanel({
             {fmtIdr(data.kpi.totalReceivable)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {data.kpi.unpaidInvoiceCount.toLocaleString('id-ID')} faktur ·{' '}
+            {formatNumber(data.kpi.unpaidInvoiceCount)}{' '}
+            {tr('faktur', 'invoices', '件')} ·{' '}
             <span className="text-rose-600 dark:text-rose-400 font-medium">
-              {data.kpi.overdueInvoiceCount.toLocaleString('id-ID')} jatuh tempo
+              {formatNumber(data.kpi.overdueInvoiceCount)}{' '}
+              {tr('jatuh tempo', 'overdue', '件期限超過')}
             </span>
             {typeof data.kpi.carryOverUnpaidCount === 'number' && data.kpi.carryOverUnpaidCount > 0 && (
-              <span> · {data.kpi.carryOverUnpaidCount} carry-over &lt; Mar</span>
+              <span>
+                {' '}
+                · {formatNumber(data.kpi.carryOverUnpaidCount)}{' '}
+                {tr('carry-over < Mar', 'carry-over < Mar', '件繰越 (<3月)')}
+              </span>
             )}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Sales Order
+            {tr('Sales Order', 'Sales Orders', '受注（SO）')}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
-            {data.kpi.soCount.toLocaleString('id-ID')} SO
+            {formatNumber(data.kpi.soCount)} SO
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {data.kpi.soOutstandingCount.toLocaleString('id-ID')} belum DO · {fmtIdr(data.kpi.soTotalValue)}
+            {formatNumber(data.kpi.soOutstandingCount)}{' '}
+            {tr('belum DO', 'pending DO', '件未出荷')} · {fmtIdr(data.kpi.soTotalValue)}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Surat Jalan &amp; Retur
+            {tr('Surat Jalan & Retur', 'Delivery Orders & Returns', '納品書・返品')}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
-            {data.kpi.doCount.toLocaleString('id-ID')} DO
+            {formatNumber(data.kpi.doCount)} DO
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Retur: {data.kpi.returnCount.toLocaleString('id-ID')} ({fmtIdr(data.kpi.returnTotalValue)})
+            {tr('Retur', 'Returns', '返品')}: {formatNumber(data.kpi.returnCount)} (
+            {fmtIdr(data.kpi.returnTotalValue)})
           </p>
         </div>
       </div>
 
-      {/* Quick Tanya AI Prompts for Sales */}
+      {/* Quick Ask AI Prompts for Sales */}
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
           <MessageSquareText className="w-4 h-4 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
-          <span>Analisa langsung data Penjualan ERP lewat Tanya AI:</span>
+          <span>
+            {tr(
+              'Analisa langsung data Penjualan ERP lewat Tanya AI:',
+              'Analyze live ERP Sales data directly with Ask AI:',
+              'AIアシスタントでERP販売データを直接分析:'
+            )}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[
-            'Rekap omzet penjualan dan piutang belum lunas saat ini',
-            'Faktur penjualan mana saja yang sudah jatuh tempo?',
-            'Siapa top 10 customer dan barang paling laris?',
-            'Cek daftar Sales Order yang belum dikirim (DO)',
+            tr(
+              'Rekap omzet penjualan dan piutang belum lunas saat ini',
+              'Summarize current sales revenue and unpaid receivables',
+              '現在の売上高と未回収売掛金を要約してください'
+            ),
+            tr(
+              'Faktur penjualan mana saja yang sudah jatuh tempo?',
+              'Which sales invoices are currently overdue?',
+              '期限超過の売上請求書一覧を教えてください'
+            ),
+            tr(
+              'Siapa top 10 customer dan barang paling laris?',
+              'Who are the top 10 customers and best-selling items?',
+              '売上上位10社の顧客と売れ筋商品を教えてください'
+            ),
+            tr(
+              'Cek daftar Sales Order yang belum dikirim (DO)',
+              'List pending Sales Orders awaiting delivery (DO)',
+              '未出荷（DO未発行）の受注一覧を確認してください'
+            ),
           ].map((prompt) => (
             <button
               key={prompt}
@@ -610,9 +675,17 @@ export function ErpSalesPanel({
         minDate={ACTIVE_CUTOFF_DATE}
         searchValue={searchInput}
         appliedSearchValue={appliedSearch}
-        searchPlaceholder="Cari nomor faktur/SO/DO, nama customer, salesman, atau gudang..."
+        searchPlaceholder={tr(
+          'Cari nomor faktur/SO/DO, nama customer, salesman, atau gudang...',
+          'Search invoice/SO/DO number, customer, salesperson, or warehouse...',
+          '請求書・SO・DO番号、顧客名、営業担当、倉庫を検索...'
+        )}
         loading={loading}
-        helperNote="Aturan aktif: transaksi penjualan di bawah 1 Maret 2026 diabaikan, kecuali faktur Piutang Belum Lunas (carry-over) yang tetap dihitung penuh."
+        helperNote={tr(
+          'Aturan aktif: transaksi penjualan di bawah 1 Maret 2026 diabaikan, kecuali faktur Piutang Belum Lunas (carry-over) yang tetap dihitung penuh.',
+          'Active rule: sales transactions before March 1, 2026 are excluded, except unpaid carry-over receivable invoices which remain fully counted.',
+          '適用ルール：2026年3月1日以前の販売取引は除外されますが、未回収の繰越売掛請求書は全額集計されます。'
+        )}
         onPeriodChange={(nextFrom, nextTo) => {
           setPreset('custom');
           setDateFrom(nextFrom);
@@ -635,7 +708,10 @@ export function ErpSalesPanel({
           [
             { id: 'overview', label: t('erpPanels.sales.tabOverview') },
             { id: 'invoices', label: t('erpPanels.sales.tabInvoices', { count: data.invoices.length }) },
-            { id: 'unpaid', label: `Belum Lunas (${data.unpaidInvoices.length})` },
+            {
+              id: 'unpaid',
+              label: `${tr('Belum Lunas', 'Unpaid', '未入金')} (${formatNumber(data.unpaidInvoices.length)})`,
+            },
             { id: 'so', label: t('erpPanels.sales.tabSo', { count: data.salesOrders.length }) },
             { id: 'do', label: t('erpPanels.sales.tabDo', { count: data.deliveryOrders.length }) },
             { id: 'returns', label: t('erpPanels.sales.tabReturns', { count: data.salesReturns.length }) },
@@ -663,28 +739,44 @@ export function ErpSalesPanel({
           <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Tren Omzet Penjualan Per Bulan (12 Bulan Terbaru)
+                {tr(
+                  'Tren Omzet Penjualan Per Bulan (12 Bulan Terbaru)',
+                  'Monthly Sales Revenue Trend (Last 12 Months)',
+                  '月次売上高推移（直近12か月）'
+                )}
               </h3>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Live: {new Date(data.fetchedAt).toLocaleTimeString('id-ID')}
+                Live: {new Date(data.fetchedAt).toLocaleTimeString(localeTag)}
               </span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">Bulan</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Faktur</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Omzet</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Terbayar</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Sisa Piutang</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Bulan', 'Month', '月')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Faktur', 'Invoices', '請求件数')}
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Omzet', 'Revenue', '売上高')}
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Terbayar', 'Paid', '入金済')}
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Sisa Piutang', 'Receivable Balance', '売掛残高')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {data.monthlyRevenue.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                        Belum ada data faktur pada periode ini.
+                        {tr(
+                          'Belum ada data faktur pada periode ini.',
+                          'No invoice data in this period.',
+                          'この期間の請求データはありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -694,7 +786,7 @@ export function ErpSalesPanel({
                           {m.month}
                         </td>
                         <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {m.invoiceCount.toLocaleString('id-ID')}
+                          {formatNumber(m.invoiceCount)}
                         </td>
                         <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                           {fmtIdr(m.revenue)}
@@ -725,9 +817,13 @@ export function ErpSalesPanel({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Customer</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Faktur</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Total Omzet</th>
+                      <th className="px-3.5 py-2 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Faktur', 'Invoices', '件数')}
+                      </th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Total Omzet', 'Total Revenue', '売上合計')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -738,7 +834,7 @@ export function ErpSalesPanel({
                           <div className="font-mono text-[11px] text-slate-500">{c.customerCode}</div>
                         </td>
                         <td className="px-3.5 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {c.invoiceCount}
+                          {formatNumber(c.invoiceCount)}
                         </td>
                         <td className="px-3.5 py-2 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {fmtIdr(c.totalRevenue)}
@@ -761,9 +857,9 @@ export function ErpSalesPanel({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Barang</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Qty</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Nilai</th>
+                      <th className="px-3.5 py-2 font-semibold">{tr('Barang', 'Item', '品目')}</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">{tr('Qty', 'Qty', '数量')}</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">{tr('Nilai', 'Value', '金額')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -774,7 +870,7 @@ export function ErpSalesPanel({
                           <div className="font-mono text-[11px] text-slate-500">{it.itemCode}</div>
                         </td>
                         <td className="px-3.5 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          {it.totalQty.toLocaleString('id-ID')} {it.unit}
+                          {formatNumber(it.totalQty)} {it.unit}
                         </td>
                         <td className="px-3.5 py-2 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {fmtIdr(it.totalValue)}
@@ -806,20 +902,26 @@ export function ErpSalesPanel({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">No. Faktur</th>
-                    <th className="px-4 py-2.5 font-semibold">Tanggal</th>
-                    <th className="px-4 py-2.5 font-semibold">Jatuh Tempo</th>
-                    <th className="px-4 py-2.5 font-semibold">Customer</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Total</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Sisa Piutang</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('No. Faktur', 'Invoice No.', '請求書番号')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Tanggal', 'Date', '日付')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Jatuh Tempo', 'Due Date', '支払期日')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Total', 'Total', '合計')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Sisa Piutang', 'Balance Due', '残高')}
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Status', 'Status', 'ステータス')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {displayedInvoices.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                        Tidak ada faktur penjualan pada filter status ini.
+                        {tr(
+                          'Tidak ada faktur penjualan pada filter status ini.',
+                          'No sales invoices match the current status filter.',
+                          'このステータス条件に一致する売上請求書はありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -832,7 +934,7 @@ export function ErpSalesPanel({
                           {inv.date || '-'}
                           {inv.isCarryOver && (
                             <span className="ml-1.5 font-sans text-[11px] text-[var(--accent-text)] dark:text-[var(--accent)]">
-                              · Carry-over
+                              · {tr('Carry-over', 'Carry-over', '繰越')}
                             </span>
                           )}
                         </td>
@@ -844,7 +946,7 @@ export function ErpSalesPanel({
                           }`}
                         >
                           {inv.dueDate || '-'}
-                          {inv.isOverdue ? ' (Overdue)' : ''}
+                          {inv.isOverdue ? ` (${tr('Jatuh Tempo', 'Overdue', '期限超過')})` : ''}
                         </td>
                         <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{inv.customerName}</td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -857,7 +959,9 @@ export function ErpSalesPanel({
                               : 'text-emerald-700 dark:text-emerald-400'
                           }`}
                         >
-                          {inv.isPaid || inv.balance <= 0 ? 'Lunas' : fmtIdr(inv.balance)}
+                          {inv.isPaid || inv.balance <= 0
+                            ? tr('Lunas', 'Paid', '入金済')
+                            : fmtIdr(inv.balance)}
                         </td>
                         <td className="px-4 py-2.5 whitespace-nowrap">
                           <ErpStatusBadge
@@ -917,13 +1021,13 @@ export function ErpSalesPanel({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">No. SO</th>
-                    <th className="px-4 py-2.5 font-semibold">Tanggal</th>
-                    <th className="px-4 py-2.5 font-semibold">Tgl Kirim</th>
-                    <th className="px-4 py-2.5 font-semibold">Customer</th>
-                    <th className="px-4 py-2.5 font-semibold">Gudang</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Total</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('No. SO', 'SO No.', '受注番号')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Tanggal', 'Date', '日付')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Tgl Kirim', 'Ship Date', '出荷予定日')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Gudang', 'Warehouse', '倉庫')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Total', 'Total', '合計')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Status', 'Status', 'ステータス')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -1009,13 +1113,13 @@ export function ErpSalesPanel({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">No. DO</th>
-                    <th className="px-4 py-2.5 font-semibold">Tanggal</th>
-                    <th className="px-4 py-2.5 font-semibold">Customer</th>
-                    <th className="px-4 py-2.5 font-semibold">Gudang</th>
-                    <th className="px-4 py-2.5 font-semibold">Ekspedisi</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Total</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('No. DO', 'DO No.', '納品書番号')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Tanggal', 'Date', '日付')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Gudang', 'Warehouse', '倉庫')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Ekspedisi', 'Carrier', '配送業者')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Total', 'Total', '合計')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Status', 'Status', 'ステータス')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -1071,19 +1175,25 @@ export function ErpSalesPanel({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">No. Retur</th>
-                    <th className="px-4 py-2.5 font-semibold">Tanggal</th>
-                    <th className="px-4 py-2.5 font-semibold">Customer</th>
-                    <th className="px-4 py-2.5 font-semibold">Gudang</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Total Retur</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('No. Retur', 'Return No.', '返品番号')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Tanggal', 'Date', '日付')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Gudang', 'Warehouse', '倉庫')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">
+                      {tr('Total Retur', 'Return Total', '返品合計')}
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Status', 'Status', 'ステータス')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {displayedReturns.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                        Tidak ada retur penjualan pada filter ini.
+                        {tr(
+                          'Tidak ada retur penjualan pada filter ini.',
+                          'No sales returns match this filter.',
+                          'この条件に一致する売上返品はありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (

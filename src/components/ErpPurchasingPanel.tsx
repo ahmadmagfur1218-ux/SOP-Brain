@@ -504,7 +504,7 @@ export function ErpPurchasingPanel({
   pendingNavTarget,
   onClearPendingNav,
 }: ErpPurchasingPanelProps) {
-  const { t } = useI18n();
+  const { t, tr, localeTag, formatNumber } = useI18n();
   const [data, setData] = useState<ErpPurchasingQueryResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -838,14 +838,20 @@ export function ErpPurchasingPanel({
     return (
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-slate-600 dark:text-slate-400">
         <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)] dark:text-[var(--accent)]" />
-        <span>Memuat data Purchasing (m4_* &amp; Rekonsiliasi Laporan Keuangan)...</span>
+        <span>
+          {tr(
+            'Memuat data Pembelian & Rekonsiliasi Laporan Keuangan...',
+            'Loading Purchasing & Financial Reconciliation data...',
+            '購買データおよび財務照合を読み込み中...'
+          )}
+        </span>
       </div>
     );
   }
 
   if (errorMsg && !data) {
     if (isAccessDeniedError(errorMsg)) {
-      return <AccessDeniedView compact menuLabel="Purchasing & Pembelian" />;
+      return <AccessDeniedView compact menuLabel={t('menu.erpPurchasing')} />;
     }
     const isServerWarmupError = /Starting Server|memulai ulang|HTTP 200.*HTML|HTML.*bukan JSON/i.test(errorMsg);
     const needsUpgrade = !isServerWarmupError && /404|Endpoint tidak ditemukan|\/purchasing/i.test(errorMsg);
@@ -856,15 +862,31 @@ export function ErpPurchasingPanel({
           <div className="space-y-1">
             <p className="font-semibold text-slate-900 dark:text-slate-100">
               {isServerWarmupError
-                ? 'Server Aplikasi Sedang Memulai Ulang'
+                ? tr(
+                    'Server Aplikasi Sedang Memulai Ulang',
+                    'Application Server Is Restarting',
+                    'アプリサーバーを再起動しています'
+                  )
                 : needsUpgrade
-                  ? 'Bridge Lokal Perlu Diperbarui ke Versi v5 untuk Modul Pembelian'
-                  : 'Data Pembelian ERP belum dapat dimuat'}
+                  ? tr(
+                      'Bridge Lokal Perlu Diperbarui untuk Modul Pembelian',
+                      'Local Bridge Needs an Update for the Purchasing Module',
+                      '購買モジュールを利用するにはローカルブリッジの更新が必要です'
+                    )
+                  : tr(
+                      'Data Pembelian ERP belum dapat dimuat',
+                      'Unable to load ERP Purchasing data',
+                      'ERP購買データを読み込めませんでした'
+                    )}
             </p>
             <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{errorMsg}</p>
             {needsUpgrade && (
               <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Unduh <code>erp-mysql-bridge.mjs</code> versi terbaru (<strong>Bridge v5</strong>), hentikan proses node lama (<code>Ctrl+C</code>), lalu jalankan ulang <code>node erp-mysql-bridge.mjs</code> agar endpoint <code>/purchasing</code> dan perbaikan <code>/assets</code> aktif bersamaan.
+                {tr(
+                  'Unduh skrip Bridge versi terbaru, hentikan proses node lama (Ctrl+C), lalu jalankan ulang agar endpoint /purchasing dan /assets aktif bersamaan.',
+                  'Download the latest Bridge script, stop the old node process (Ctrl+C), then restart it so the /purchasing and /assets endpoints are active.',
+                  '最新のブリッジスクリプトをダウンロードし、古いNodeプロセスを停止（Ctrl+C）してから再起動して /purchasing と /assets を有効にしてください。'
+                )}
               </p>
             )}
           </div>
@@ -877,7 +899,7 @@ export function ErpPurchasingPanel({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Unduh Bridge v5 (.mjs)</span>
+              <span>{t('erp.downloadBridge')}</span>
             </button>
           )}
           <button
@@ -888,7 +910,7 @@ export function ErpPurchasingPanel({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface-3)] dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Coba Muat Ulang</span>
+            <span>{tr('Coba Muat Ulang', 'Try Reloading', '再読み込み')}</span>
           </button>
         </div>
       </div>
@@ -916,31 +938,43 @@ export function ErpPurchasingPanel({
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              <strong>Rekonsiliasi 100% Laporan Keuangan:</strong> Total Pembelian Bersih, Domestic (
-              <code className="font-mono">520105</code>), Import (
-              <code className="font-mono">520104</code>), Return (
-              <code className="font-mono">510103</code>), dan Discount (
-              <code className="font-mono">510102</code>) diambil langsung dari Buku Besar mulai{' '}
-              <strong className="font-mono text-slate-900 dark:text-slate-100">1 Maret 2026</strong>
-              , dilengkapi rincian operasional Faktur Pembelian, Purchase Order, Penerimaan Barang, dan Permintaan Pembelian.
+              <strong>
+                {tr(
+                  'Rekonsiliasi 100% Laporan Keuangan:',
+                  '100% Financial Statement Reconciliation:',
+                  '財務諸表100%照合:'
+                )}
+              </strong>{' '}
+              {tr(
+                'Total Pembelian Bersih, Domestic (520105), Import (520104), Return (510103), dan Discount (510102) diambil langsung dari Buku Besar mulai 1 Maret 2026, dilengkapi rincian operasional Faktur Pembelian, Purchase Order, Penerimaan Barang, dan Permintaan Pembelian.',
+                'Net Purchases, Domestic (520105), Import (520104), Return (510103), and Discount (510102) are sourced directly from the General Ledger starting March 1, 2026, paired with operational Purchase Invoices, Purchase Orders, Goods Receipts, and Purchase Requests.',
+                '純購買額、国内購買（520105）、輸入購買（520104）、返品（510103）、割引（510102）は2026年3月1日以降の総勘定元帳から直接取得され、仕入請求書・発注書・入庫・購買依頼の明細と連携しています。'
+              )}
             </span>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            Live: {new Date(data.fetchedAt).toLocaleTimeString('id-ID')}
+            Live: {new Date(data.fetchedAt).toLocaleTimeString(localeTag)}
           </span>
         </div>
         <div className="pl-6 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
           <span>
-            Hutang Supplier / AP (<code className="font-mono">210101* &amp; 210103*</code> + Faktur Pembelian belum lunas) dihitung{' '}
-            <strong className="text-slate-700 dark:text-slate-300">kumulatif penuh</strong> termasuk saldo carry-over sebelum Maret 2026.
+            {tr(
+              'Hutang Supplier / AP (210101* & 210103* + Faktur Pembelian belum lunas) dihitung kumulatif penuh termasuk saldo carry-over sebelum Maret 2026.',
+              'Supplier Payables / AP (210101* & 210103* + unpaid Purchase Invoices) are calculated cumulatively including pre-March 2026 carry-over balances.',
+              '買掛金 / AP（210101*・210103*＋未払仕入請求書）は2026年3月以前の繰越残高を含めて累計計算されます。'
+            )}
           </span>
           {!isGlExactMatchNote && (
             <span>
-              Selisih LK vs DPP Faktur:{' '}
+              {tr('Selisih LK vs DPP Faktur:', 'GL vs Invoice Base Variance:', '財務元帳 vs 請求書税抜差額:')}{' '}
               <strong className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                 {formatIdrExact(kpi.varianceGlVsRiDpp)}
               </strong>{' '}
-              (jurnal penyesuaian / saldo awal Maret 2026)
+              {tr(
+                '(jurnal penyesuaian / saldo awal Maret 2026)',
+                '(adjustment journals / March 2026 opening balance)',
+                '（調整仕訳・2026年3月期首残高）'
+              )}
             </span>
           )}
         </div>
@@ -950,13 +984,15 @@ export function ErpPurchasingPanel({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total Pembelian Bersih (LK)
+            {tr('Total Pembelian Bersih (LK)', 'Total Net Purchases (GL)', '総純購買額（元帳）')}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
             {formatIdrExact(kpi.glNetPurchase)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            Return/Disc: {formatIdrExact(kpi.glPurchaseReturn + kpi.glPurchaseDiscount)} · +COGS Lain:{' '}
+            {tr('Return/Disc:', 'Return/Disc:', '返品/割引:')}{' '}
+            {formatIdrExact(kpi.glPurchaseReturn + kpi.glPurchaseDiscount)} ·{' '}
+            {tr('+COGS Lain:', '+Other COGS:', '+その他原価:')}{' '}
             {formatIdr(kpi.glTotalPurchasingCogs)}
           </p>
         </div>
@@ -964,7 +1000,7 @@ export function ErpPurchasingPanel({
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Purchase Domestic (520105)
+              {tr('Purchase Domestic (520105)', 'Domestic Purchases (520105)', '国内購買 (520105)')}
             </p>
             <span className="font-mono tabular-nums text-[11px] font-semibold text-[var(--accent-text)] dark:text-[var(--accent)]">
               {domesticShare}
@@ -974,14 +1010,18 @@ export function ErpPurchasingPanel({
             {formatIdrExact(kpi.glPurchaseDomestic)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            Sub-ledger: {kpi.riDomesticCount.toLocaleString('id-ID')} faktur lokal
+            {tr(
+              `Sub-ledger: ${formatNumber(kpi.riDomesticCount)} faktur lokal`,
+              `Sub-ledger: ${formatNumber(kpi.riDomesticCount)} domestic invoices`,
+              `補助元帳: 国内請求書 ${formatNumber(kpi.riDomesticCount)}件`
+            )}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Purchase Import (520104)
+              {tr('Purchase Import (520104)', 'Import Purchases (520104)', '輸入購買 (520104)')}
             </p>
             <span className="font-mono tabular-nums text-[11px] font-semibold text-indigo-700 dark:text-indigo-400">
               {importShare}
@@ -991,13 +1031,17 @@ export function ErpPurchasingPanel({
             {formatIdrExact(kpi.glPurchaseImport)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            Sub-ledger: {kpi.riImportCount.toLocaleString('id-ID')} faktur impor
+            {tr(
+              `Sub-ledger: ${formatNumber(kpi.riImportCount)} faktur impor`,
+              `Sub-ledger: ${formatNumber(kpi.riImportCount)} import invoices`,
+              `補助元帳: 輸入請求書 ${formatNumber(kpi.riImportCount)}件`
+            )}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Hutang Supplier / AP (Kumulatif)
+            {tr('Hutang Supplier / AP (Kumulatif)', 'Supplier Payables / AP (Cumulative)', '買掛金 / AP（累計）')}
           </p>
           <p
             className={`mt-1 font-mono tabular-nums text-xl font-bold ${
@@ -1009,7 +1053,9 @@ export function ErpPurchasingPanel({
             {formatIdrExact(kpi.apJournalTotal)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            Faktur belum lunas: {kpi.apUnpaidInvoiceCount.toLocaleString('id-ID')} faktur (Overdue:{' '}
+            {tr('Faktur belum lunas:', 'Unpaid invoices:', '未払請求書:')}{' '}
+            {formatNumber(kpi.apUnpaidInvoiceCount)}{' '}
+            {tr('faktur', 'invoices', '件')} ({tr('Jatuh tempo:', 'Overdue:', '期限超過:')}{' '}
             <span
               className={
                 kpi.apOverdueInvoiceCount > 0
@@ -1017,25 +1063,47 @@ export function ErpPurchasingPanel({
                   : ''
               }
             >
-              {kpi.apOverdueInvoiceCount.toLocaleString('id-ID')}
+              {formatNumber(kpi.apOverdueInvoiceCount)}
             </span>
             )
           </p>
         </div>
       </div>
 
-      {/* Quick Tanya AI Bar */}
+      {/* Quick Ask AI Bar */}
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
           <MessageSquareText className="w-4 h-4 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
-          <span>Analisis data Purchasing &amp; rekonsiliasi LK langsung lewat Tanya AI:</span>
+          <span>
+            {tr(
+              'Analisis data Purchasing & rekonsiliasi LK langsung lewat Tanya AI:',
+              'Analyze ERP Purchasing & GL reconciliation directly via Ask AI:',
+              'AI質問でERP購買データと財務照合を直接分析:'
+            )}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[
-            'Ringkas pembelian Domestic, Import, dan total bersih per bulan sesuai Laporan Keuangan',
-            'Siapa 10 supplier dengan nilai pembelian terbesar sejak Maret 2026?',
-            'Daftar hutang supplier (AP) yang belum lunas dan jatuh tempo beserta aging-nya',
-            'Rekap Purchase Order (PO) dan Purchase Request (PR) yang masih outstanding',
+            tr(
+              'Ringkas pembelian Domestic, Import, dan total bersih per bulan sesuai Laporan Keuangan',
+              'Summarize monthly Domestic, Import, and Net Purchases reconciled to the Financial Statements',
+              '財務諸表と照合した月次の国内・輸入・純購買額を要約して'
+            ),
+            tr(
+              'Siapa 10 supplier dengan nilai pembelian terbesar sejak Maret 2026?',
+              'Who are the top 10 suppliers by purchasing value since March 2026?',
+              '2026年3月以降で購買金額が最も大きい上位10社の仕入先は？'
+            ),
+            tr(
+              'Daftar hutang supplier (AP) yang belum lunas dan jatuh tempo beserta aging-nya',
+              'List unpaid and overdue supplier payables (AP) along with their aging breakdown',
+              '未払いおよび期限超過の買掛金（AP）とエイジング内訳を一覧表示して'
+            ),
+            tr(
+              'Rekap Purchase Order (PO) dan Purchase Request (PR) yang masih outstanding',
+              'Summarize currently outstanding Purchase Orders (PO) and Purchase Requests (PR)',
+              '未完了の発注書（PO）および購買依頼（PR）をまとめて'
+            ),
           ].map((prompt) => (
             <button
               key={prompt}
@@ -1059,7 +1127,11 @@ export function ErpPurchasingPanel({
           minDate={ACTIVE_CUTOFF_DATE}
           searchValue={searchInput}
           appliedSearchValue={appliedSearch}
-          searchPlaceholder="Cari no. faktur/PO/GRN/PR, nama supplier, referensi, atau gudang..."
+          searchPlaceholder={tr(
+            'Cari no. faktur/PO/GRN/PR, nama supplier, referensi, atau gudang...',
+            'Search invoice/PO/GRN/PR no., supplier name, reference, or warehouse...',
+            '請求書/PO/GRN/PR番号、仕入先名、参照番号、または倉庫を検索...'
+          )}
           loading={loading}
           extraActions={
             <button
@@ -1075,7 +1147,7 @@ export function ErpPurchasingPanel({
               className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Ekspor CSV</span>
+              <span>{t('common.exportCsv')}</span>
             </button>
           }
           onPeriodChange={(nextFrom, nextTo) => {
@@ -1106,28 +1178,28 @@ export function ErpPurchasingPanel({
               {
                 id: 'invoices',
                 label: t('erpPanels.purchasing.tabInvoices', {
-                  count: kpi.riInvoiceCount.toLocaleString('id-ID'),
+                  count: formatNumber(kpi.riInvoiceCount),
                 }),
                 icon: ShoppingCart,
               },
               {
                 id: 'ap',
                 label: t('erpPanels.purchasing.tabPayables', {
-                  count: kpi.apUnpaidInvoiceCount.toLocaleString('id-ID'),
+                  count: formatNumber(kpi.apUnpaidInvoiceCount),
                 }),
                 icon: Wallet,
               },
               {
                 id: 'po',
                 label: t('erpPanels.purchasing.tabPo', {
-                  count: kpi.poCount.toLocaleString('id-ID'),
+                  count: formatNumber(kpi.poCount),
                 }),
                 icon: ClipboardList,
               },
               {
                 id: 'grn_pr',
                 label: t('erpPanels.purchasing.tabGrnPr', {
-                  count: `${kpi.grnCount.toLocaleString('id-ID')} / ${kpi.prCount.toLocaleString('id-ID')}`,
+                  count: `${formatNumber(kpi.grnCount)} / ${formatNumber(kpi.prCount)}`,
                 }),
                 icon: PackageCheck,
               },
@@ -1164,7 +1236,11 @@ export function ErpPurchasingPanel({
                     {t('erpPanels.purchasing.monthlyRecap')}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Kolom Domestic, Import, Return/Disc, dan Pembelian Bersih diambil langsung dari Buku Besar agar cocok hingga sen dengan Laporan Laba Rugi.
+                    {tr(
+                      'Kolom Domestic, Import, Return/Disc, dan Pembelian Bersih diambil langsung dari Buku Besar agar cocok hingga sen dengan Laporan Laba Rugi.',
+                      'Domestic, Import, Return/Disc, and Net Purchases are sourced directly from the General Ledger to match the Profit & Loss statement to the cent.',
+                      '国内・輸入・返品/割引・純購買の各列は総勘定元帳から直接取得され、損益計算書と1円単位で一致します。'
+                    )}
                   </p>
                 </div>
               </div>
@@ -1173,7 +1249,9 @@ export function ErpPurchasingPanel({
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Bulan</th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Bulan', 'Month', '月')}
+                      </th>
                       <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
                         Domestic (520105)
                       </th>
@@ -1184,7 +1262,7 @@ export function ErpPurchasingPanel({
                         Return / Disc
                       </th>
                       <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
-                        Pembelian Bersih (LK)
+                        {tr('Pembelian Bersih (LK)', 'Net Purchases (GL)', '純購買額（元帳）')}
                       </th>
                       <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
                         {t('erpPanels.purchasing.colInvoiceCount')}
@@ -1204,7 +1282,11 @@ export function ErpPurchasingPanel({
                           colSpan={8}
                           className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
                         >
-                          Belum ada transaksi pembelian tercatat pada periode yang dipilih.
+                          {tr(
+                            'Belum ada transaksi pembelian tercatat pada periode yang dipilih.',
+                            'No purchasing transactions recorded in the selected period.',
+                            '選択した期間に記録された購買取引はありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1261,7 +1343,7 @@ export function ErpPurchasingPanel({
                     <tfoot>
                       <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-t-2 border-[var(--border)] dark:border-slate-700 font-semibold tabular-nums">
                         <td className="px-3 py-2.5 text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          TOTAL PERIODE
+                          {tr('TOTAL PERIODE', 'PERIOD TOTAL', '期間合計')}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {formatIdrExact(kpi.glPurchaseDomestic)}
@@ -1276,7 +1358,7 @@ export function ErpPurchasingPanel({
                           {formatIdrExact(kpi.glNetPurchase)}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                          {kpi.riInvoiceCount.toLocaleString('id-ID')}
+                          {formatNumber(kpi.riInvoiceCount)}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
                           {formatIdrExact(kpi.riDppIdr)}
@@ -1295,20 +1377,30 @@ export function ErpPurchasingPanel({
             {data.glPurchasingAccounts.length > 0 && (
               <div className="space-y-2">
                 <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Rincian Akun COA Pembelian &amp; Beban COGS Pembelian (Buku Besar / Laporan Keuangan)
+                  {tr(
+                    'Rincian Akun COA Pembelian & Beban COGS Pembelian (Buku Besar / Laporan Keuangan)',
+                    'Purchasing & COGS COA Account Details (General Ledger / Financial Statements)',
+                    '購買・売上原価 COA 勘定明細（総勘定元帳 / 財務諸表）'
+                  )}
                 </h3>
                 <div className="overflow-x-auto border border-[var(--border)] dark:border-slate-800 rounded-lg">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                        <th className="px-3 py-2 font-semibold whitespace-nowrap">Kode COA</th>
-                        <th className="px-3 py-2 font-semibold">Nama Akun</th>
-                        <th className="px-3 py-2 font-semibold whitespace-nowrap">Kelompok</th>
-                        <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-                          Entri Jurnal
+                        <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                          {tr('Kode COA', 'COA Code', 'COAコード')}
+                        </th>
+                        <th className="px-3 py-2 font-semibold">
+                          {tr('Nama Akun', 'Account Name', '勘定科目名')}
+                        </th>
+                        <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                          {tr('Kelompok', 'Group', '区分')}
                         </th>
                         <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-                          Nilai Laporan Keuangan
+                          {tr('Entri Jurnal', 'Journal Entries', '仕訳件数')}
+                        </th>
+                        <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          {tr('Nilai Laporan Keuangan', 'Financial Statement Value', '財務諸表金額')}
                         </th>
                       </tr>
                     </thead>
@@ -1325,10 +1417,12 @@ export function ErpPurchasingPanel({
                             {acc.accountName}
                           </td>
                           <td className="px-3 py-2 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            {acc.isCorePurchase ? 'Inti Pembelian' : 'Beban COGS Pembelian'}
+                            {acc.isCorePurchase
+                              ? tr('Inti Pembelian', 'Core Purchasing', '主要購買')
+                              : tr('Beban COGS Pembelian', 'Purchasing COGS Expense', '購買COGS費用')}
                           </td>
                           <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            {acc.entryCount.toLocaleString('id-ID')}
+                            {formatNumber(acc.entryCount)}
                           </td>
                           <td
                             className={`px-3 py-2 text-right font-mono font-semibold whitespace-nowrap ${
@@ -1356,24 +1450,28 @@ export function ErpPurchasingPanel({
                     {t('erpPanels.purchasing.topSuppliers')}
                   </h3>
                   <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    {data.topSuppliers.length} supplier
+                    {formatNumber(data.topSuppliers.length)} {tr('supplier', 'suppliers', '社')}
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                        <th className="px-3 py-2 font-medium">Supplier</th>
-                        <th className="px-3 py-2 font-medium whitespace-nowrap">Asal</th>
-                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">Faktur</th>
-                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">DPP (IDR)</th>
+                        <th className="px-3 py-2 font-medium">{tr('Supplier', 'Supplier', '仕入先')}</th>
+                        <th className="px-3 py-2 font-medium whitespace-nowrap">{tr('Asal', 'Origin', '区分')}</th>
+                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">{tr('Faktur', 'Invoices', '請求書')}</th>
+                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">{tr('DPP (IDR)', 'Base (IDR)', '税抜 (IDR)')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                       {data.topSuppliers.length === 0 ? (
                         <tr>
                           <td colSpan={4} className="px-3 py-6 text-center text-slate-500">
-                            Belum ada data supplier pada periode ini.
+                            {tr(
+                              'Belum ada data supplier pada periode ini.',
+                              'No supplier data recorded in this period.',
+                              'この期間の仕入先データはありません。'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1394,7 +1492,7 @@ export function ErpPurchasingPanel({
                               {sup.originType}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                              {sup.invoiceCount.toLocaleString('id-ID')}
+                              {formatNumber(sup.invoiceCount)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                               {formatIdr(sup.totalDppIdr)}
@@ -1414,23 +1512,27 @@ export function ErpPurchasingPanel({
                     {t('erpPanels.purchasing.topItems')}
                   </h3>
                   <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    {data.topItems.length} item
+                    {formatNumber(data.topItems.length)} {tr('item', 'items', '品目')}
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                        <th className="px-3 py-2 font-medium">Barang</th>
-                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">Qty</th>
-                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">Nilai (IDR)</th>
+                        <th className="px-3 py-2 font-medium">{tr('Barang', 'Item', '品目')}</th>
+                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">{tr('Qty', 'Qty', '数量')}</th>
+                        <th className="px-3 py-2 font-medium text-right whitespace-nowrap">{tr('Nilai (IDR)', 'Value (IDR)', '金額 (IDR)')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                       {data.topItems.length === 0 ? (
                         <tr>
                           <td colSpan={3} className="px-3 py-6 text-center text-slate-500">
-                            Belum ada detail barang dibeli pada periode ini.
+                            {tr(
+                              'Belum ada detail barang dibeli pada periode ini.',
+                              'No purchased item details recorded in this period.',
+                              'この期間の購買品目明細はありません。'
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -1444,11 +1546,11 @@ export function ErpPurchasingPanel({
                                 {it.itemName}
                               </div>
                               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                                {it.itemCode} · {it.invoiceCount} faktur
+                                {it.itemCode} · {formatNumber(it.invoiceCount)} {tr('faktur', 'invoices', '件')}
                               </div>
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                              {it.totalQty.toLocaleString('id-ID')} {it.unit}
+                              {formatNumber(it.totalQty)} {it.unit}
                             </td>
                             <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                               {formatIdr(it.totalValueIdr)}
@@ -1475,19 +1577,25 @@ export function ErpPurchasingPanel({
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
-                <p className="text-slate-500 dark:text-slate-400">PPN / Pajak Masukan (IDR)</p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  {tr('PPN / Pajak Masukan (IDR)', 'VAT / Input Tax (IDR)', '消費税 / 仮払消費税 (IDR)')}
+                </p>
                 <p className="mt-1 font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
                   {formatIdrExact(kpi.riTaxIdr)}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
-                <p className="text-slate-500 dark:text-slate-400">Grand Total Inc. PPN (IDR)</p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  {tr('Grand Total Inc. PPN (IDR)', 'Grand Total Incl. Tax (IDR)', '税込合計 (IDR)')}
+                </p>
                 <p className="mt-1 font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
                   {formatIdrExact(kpi.riTotalIdr)}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
-                <p className="text-slate-500 dark:text-slate-400">Terbayar Periode Ini (IDR)</p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  {tr('Terbayar Periode Ini (IDR)', 'Paid This Period (IDR)', '当期支払済 (IDR)')}
+                </p>
                 <p className="mt-1 font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
                   {formatIdrExact(kpi.riPaidIdr)}
                 </p>
@@ -1510,23 +1618,43 @@ export function ErpPurchasingPanel({
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. Faktur &amp; Ref</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tgl / JT</th>
-                    <th className="px-3 py-2.5 font-semibold">Supplier</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Asal / Kurs</th>
-                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">DPP (IDR)</th>
-                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">PPN (IDR)</th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('No. Faktur & Ref', 'Invoice No. & Ref', '請求書番号・参照')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Tgl / JT', 'Date / Due', '日付 / 期日')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">{tr('Supplier', 'Supplier', '仕入先')}</th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Asal / Kurs', 'Origin / Rate', '区分 / レート')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      {tr('DPP (IDR)', 'Base (IDR)', '税抜 (IDR)')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      {tr('PPN (IDR)', 'Tax (IDR)', '税額 (IDR)')}
+                    </th>
                     <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Total (IDR)</th>
-                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Sisa Hutang</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Transaksi Terkait</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      {tr('Sisa Hutang', 'Remaining AP', '未払残高')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Transaksi Terkait', 'Related Transactions', '関連取引')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Status', 'Status', 'ステータス')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                   {displayedInvoices.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
-                        Tidak ada faktur pembelian yang cocok dengan filter ini.
+                        {tr(
+                          'Tidak ada faktur pembelian yang cocok dengan filter ini.',
+                          'No purchase invoices match this filter.',
+                          'このフィルターに一致する仕入請求書はありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -1559,7 +1687,7 @@ export function ErpPurchasingPanel({
                                   : 'text-slate-500 dark:text-slate-400'
                               }`}
                             >
-                              JT: {inv.dueDate || '-'}
+                              {tr('JT:', 'Due:', '期日:')} {inv.dueDate || '-'}
                             </div>
                           </td>
                           <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 max-w-[220px] truncate" title={inv.supplierName}>
@@ -1571,7 +1699,7 @@ export function ErpPurchasingPanel({
                             </div>
                             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                               {inv.currency}
-                              {inv.kurs !== 1 ? ` × ${inv.kurs.toLocaleString('id-ID')}` : ''}
+                              {inv.kurs !== 1 ? ` × ${formatNumber(inv.kurs)}` : ''}
                             </div>
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -1592,7 +1720,7 @@ export function ErpPurchasingPanel({
                                 : 'text-emerald-700 dark:text-emerald-400'
                             }`}
                           >
-                            {inv.balanceIdr > 0 ? formatIdr(inv.balanceIdr) : 'Lunas'}
+                            {inv.balanceIdr > 0 ? formatIdr(inv.balanceIdr) : tr('Lunas', 'Paid', '支払済')}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <button
@@ -1614,7 +1742,11 @@ export function ErpPurchasingPanel({
                                 })
                               }
                               className="inline-flex items-center gap-1.5 text-[11px] px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-                              title="Klik untuk lihat rantai Transaksi Terkait"
+                              title={tr(
+                                'Klik untuk lihat rantai Transaksi Terkait',
+                                'Click to view Related Transaction chain',
+                                'クリックして関連取引チェーンを表示'
+                              )}
                             >
                               <Link2 className="w-3 h-3 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
                               {data.relationsSupported ? (
@@ -1626,13 +1758,17 @@ export function ErpPurchasingPanel({
                                       relVps.length > 0 ? `VP:${relVps.length}` : '',
                                     ]
                                       .filter(Boolean)
-                                      .join(' · ') || `${totalRel} dok`}
+                                      .join(' · ') || `${totalRel} ${tr('dok', 'docs', '件')}`}
                                   </span>
                                 ) : (
-                                  <span className="text-slate-400">Tanpa relasi</span>
+                                  <span className="text-slate-400">
+                                    {tr('Tanpa relasi', 'No links', '関連なし')}
+                                  </span>
                                 )
                               ) : (
-                                <span className="text-slate-400">Terkait</span>
+                                <span className="text-slate-400">
+                                  {tr('Terkait', 'Related', '関連')}
+                                </span>
                               )}
                             </button>
                           </td>
@@ -1662,10 +1798,13 @@ export function ErpPurchasingPanel({
                 <div className="flex items-center gap-2 text-[var(--text)]">
                   <AlertTriangle className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
                   <span>
-                    Menampilkan filter notifikasi:{' '}
+                    {tr('Menampilkan filter notifikasi:', 'Showing notification filter:', '通知フィルターを表示中:')}{' '}
                     <strong>{t('pendingTx.rules.purchasing_ri_pending_vp.title')}</strong>{' '}
-                    (status Approved / In Progress ≥ {ACTIVE_CUTOFF_DATE}, sisa hutang &gt; 0 —{' '}
-                    {displayedUnpaidInvoices.length} faktur pada halaman ini).
+                    ({tr(
+                      `status Approved / In Progress ≥ ${ACTIVE_CUTOFF_DATE}, sisa hutang > 0 — ${formatNumber(displayedUnpaidInvoices.length)} faktur pada halaman ini`,
+                      `status Approved / In Progress ≥ ${ACTIVE_CUTOFF_DATE}, balance > 0 — ${formatNumber(displayedUnpaidInvoices.length)} invoices on this page`,
+                      `ステータス Approved / In Progress ≥ ${ACTIVE_CUTOFF_DATE}、残高 > 0 — このページに ${formatNumber(displayedUnpaidInvoices.length)}件`
+                    )}).
                   </span>
                 </div>
                 <button
@@ -1673,7 +1812,7 @@ export function ErpPurchasingPanel({
                   onClick={clearPendingFilter}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--text-muted)] cursor-pointer"
                 >
-                  <span>Tampilkan Semua Hutang</span>
+                  <span>{tr('Tampilkan Semua Hutang', 'Show All Payables', 'すべての買掛金を表示')}</span>
                 </button>
               </div>
             )}
@@ -1681,14 +1820,24 @@ export function ErpPurchasingPanel({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               <div className="p-4 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800 space-y-1.5">
                 <p className="font-semibold text-slate-900 dark:text-slate-100">
-                  Saldo Hutang Buku Besar (COA 210101* &amp; 210103* · Kumulatif)
+                  {tr(
+                    'Saldo Hutang Buku Besar (COA 210101* & 210103* · Kumulatif)',
+                    'General Ledger Payables Balance (COA 210101* & 210103* · Cumulative)',
+                    '総勘定元帳 買掛金残高（COA 210101*・210103* · 累計）'
+                  )}
                 </p>
                 <p className="font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
                   {formatIdrExact(kpi.apJournalTotal)}
                 </p>
                 <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                  <span>Carry-Over &lt; Mar 2026: {formatIdrExact(kpi.apJournalCarryOver)}</span>
-                  <span>Mutasi ≥ Mar 2026: {formatIdrExact(kpi.apJournalPeriod)}</span>
+                  <span>
+                    {tr('Carry-Over < Mar 2026:', 'Carry-Over < Mar 2026:', '繰越 < 2026年3月:')}{' '}
+                    {formatIdrExact(kpi.apJournalCarryOver)}
+                  </span>
+                  <span>
+                    {tr('Mutasi ≥ Mar 2026:', 'Activity ≥ Mar 2026:', '増減 ≥ 2026年3月:')}{' '}
+                    {formatIdrExact(kpi.apJournalPeriod)}
+                  </span>
                 </div>
               </div>
               <div className="p-4 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800 space-y-1.5">
@@ -1700,13 +1849,16 @@ export function ErpPurchasingPanel({
                 </p>
                 <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>
-                    {kpi.apUnpaidInvoiceCount.toLocaleString('id-ID')} faktur belum lunas
+                    {formatNumber(kpi.apUnpaidInvoiceCount)}{' '}
+                    {tr('faktur belum lunas', 'unpaid invoices', '件の未払請求書')}
                   </span>
                   <span className="text-rose-700 dark:text-rose-400 font-semibold">
-                    Overdue: {kpi.apOverdueInvoiceCount.toLocaleString('id-ID')} ({formatIdr(kpi.apOverdueAmountIdr)})
+                    {tr('Jatuh tempo:', 'Overdue:', '期限超過:')}{' '}
+                    {formatNumber(kpi.apOverdueInvoiceCount)} ({formatIdr(kpi.apOverdueAmountIdr)})
                   </span>
                   <span>
-                    Carry-Over &lt; Mar: {kpi.apCarryOverUnpaidCount.toLocaleString('id-ID')} ({formatIdr(kpi.apCarryOverPayableIdr)})
+                    {tr('Carry-Over < Mar:', 'Carry-Over < Mar:', '繰越 < 3月:')}{' '}
+                    {formatNumber(kpi.apCarryOverUnpaidCount)} ({formatIdr(kpi.apCarryOverPayableIdr)})
                   </span>
                 </div>
               </div>
@@ -1716,27 +1868,27 @@ export function ErpPurchasingPanel({
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
               {[
                 {
-                  label: 'Belum Jatuh Tempo',
+                  label: tr('Belum Jatuh Tempo', 'Not Yet Due', '期日前'),
                   bucket: data.apAging.current,
                   accent: 'text-emerald-700 dark:text-emerald-400',
                 },
                 {
-                  label: 'Lewat 1–30 Hari',
+                  label: tr('Lewat 1–30 Hari', '1–30 Days Overdue', '1〜30日超過'),
                   bucket: data.apAging.days1to30,
                   accent: 'text-amber-700 dark:text-amber-400',
                 },
                 {
-                  label: 'Lewat 31–60 Hari',
+                  label: tr('Lewat 31–60 Hari', '31–60 Days Overdue', '31〜60日超過'),
                   bucket: data.apAging.days31to60,
                   accent: 'text-orange-700 dark:text-orange-400',
                 },
                 {
-                  label: 'Lewat 61–90 Hari',
+                  label: tr('Lewat 61–90 Hari', '61–90 Days Overdue', '61〜90日超過'),
                   bucket: data.apAging.days61to90,
                   accent: 'text-rose-700 dark:text-rose-400',
                 },
                 {
-                  label: 'Lewat > 90 Hari',
+                  label: tr('Lewat > 90 Hari', '> 90 Days Overdue', '90日超'),
                   bucket: data.apAging.over90,
                   accent: 'text-rose-800 dark:text-rose-300',
                 },
@@ -1752,7 +1904,7 @@ export function ErpPurchasingPanel({
                     {formatIdr(b.bucket.amount)}
                   </p>
                   <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {b.bucket.count.toLocaleString('id-ID')} faktur
+                    {formatNumber(b.bucket.count)} {tr('faktur', 'invoices', '件')}
                   </p>
                 </div>
               ))}
@@ -1762,21 +1914,25 @@ export function ErpPurchasingPanel({
             {data.topApContactsGl.length > 0 && (
               <div className="space-y-2">
                 <h3 className="font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Top Saldo Hutang per Supplier (Buku Besar COA 2101* · Kumulatif)
+                  {tr(
+                    'Top Saldo Hutang per Supplier (Buku Besar COA 2101* · Kumulatif)',
+                    'Top Payable Balances by Supplier (General Ledger COA 2101* · Cumulative)',
+                    '仕入先別 買掛金残高トップ（総勘定元帳 COA 2101* · 累計）'
+                  )}
                 </h3>
                 <div className="overflow-x-auto border border-[var(--border)] dark:border-slate-800 rounded-lg">
                   <table className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                        <th className="px-3 py-2 font-semibold">Supplier</th>
+                        <th className="px-3 py-2 font-semibold">{tr('Supplier', 'Supplier', '仕入先')}</th>
                         <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-                          Carry-Over &lt; Mar 2026
+                          {tr('Carry-Over < Mar 2026', 'Carry-Over < Mar 2026', '繰越 < 2026年3月')}
                         </th>
                         <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-                          Mutasi ≥ Mar 2026
+                          {tr('Mutasi ≥ Mar 2026', 'Activity ≥ Mar 2026', '増減 ≥ 2026年3月')}
                         </th>
                         <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
-                          Total Saldo Hutang
+                          {tr('Total Saldo Hutang', 'Total Payable Balance', '買掛金合計残高')}
                         </th>
                       </tr>
                     </thead>
@@ -1829,21 +1985,35 @@ export function ErpPurchasingPanel({
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. Faktur</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tanggal</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Jatuh Tempo</th>
-                      <th className="px-3 py-2.5 font-semibold">Supplier</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Asal</th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('No. Faktur', 'Invoice No.', '請求書番号')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Tanggal', 'Date', '日付')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Jatuh Tempo', 'Due Date', '支払期日')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold">{tr('Supplier', 'Supplier', '仕入先')}</th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">{tr('Asal', 'Origin', '区分')}</th>
                       <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Total (IDR)</th>
-                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Sisa Hutang</th>
-                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        {tr('Sisa Hutang', 'Remaining AP', '未払残高')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Status', 'Status', 'ステータス')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                     {displayedUnpaidInvoices.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                          Tidak ada faktur pembelian belum lunas pada filter saat ini.
+                          {tr(
+                            'Tidak ada faktur pembelian belum lunas pada filter saat ini.',
+                            'No unpaid purchase invoices match the current filter.',
+                            '現在のフィルターに一致する未払仕入請求書はありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1871,7 +2041,7 @@ export function ErpPurchasingPanel({
                             }`}
                           >
                             {inv.dueDate || '-'}
-                            {inv.isOverdue ? ' · Overdue' : ''}
+                            {inv.isOverdue ? ` · ${tr('Jatuh Tempo', 'Overdue', '期限超過')}` : ''}
                           </td>
                           <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 max-w-[240px] truncate" title={inv.supplierName}>
                             {inv.supplierName}
@@ -1937,18 +2107,24 @@ export function ErpPurchasingPanel({
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">{t('erpPanels.purchasing.totalPo')}</p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {kpi.poCount.toLocaleString('id-ID')} PO
+                  {formatNumber(kpi.poCount)} PO
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
-                <p className="text-slate-500 dark:text-slate-400">Total Nilai PO (IDR)</p>
+                <p className="text-slate-500 dark:text-slate-400">
+                  {tr('Total Nilai PO (IDR)', 'Total PO Value (IDR)', '発注書合計金額 (IDR)')}
+                </p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
                   {formatIdr(kpi.poTotalIdr)}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">
-                  PO Outstanding (Approved &amp; In Progress)
+                  {tr(
+                    'PO Outstanding (Approved & In Progress)',
+                    'Outstanding POs (Approved & In Progress)',
+                    '未完了発注書（承認済・進行中）'
+                  )}
                 </p>
                 <p
                   className={`mt-1 font-mono tabular-nums text-lg font-bold ${
@@ -1957,10 +2133,14 @@ export function ErpPurchasingPanel({
                       : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
-                  {kpi.poOutstandingCount.toLocaleString('id-ID')} PO
+                  {formatNumber(kpi.poOutstandingCount)} PO
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Tidak termasuk Draft &amp; Need Approve
+                  {tr(
+                    'Tidak termasuk Draft & Need Approve',
+                    'Excludes Draft & Need Approve',
+                    '下書き・承認待ちを除く'
+                  )}
                 </p>
               </div>
             </div>
@@ -1982,7 +2162,11 @@ export function ErpPurchasingPanel({
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    Bridge lokal Anda belum versi <strong>v10</strong> — perbarui ke <strong>Bridge v10</strong> agar relasi dokumen &amp; fitur klik <strong>Transaksi Terkait</strong> aktif penuh.
+                    {tr(
+                      'Bridge lokal Anda perlu diperbarui ke versi terbaru agar relasi dokumen & fitur klik Transaksi Terkait aktif penuh.',
+                      'Your local Bridge needs an update to the latest version so document links and Related Transactions work fully.',
+                      '書類リンクと関連取引表示を有効にするには、ローカルブリッジを最新版に更新してください。'
+                    )}
                   </span>
                 </div>
                 <button
@@ -1991,7 +2175,7 @@ export function ErpPurchasingPanel({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] hover:border-[var(--accent)] transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Unduh Bridge v10 (.mjs)</span>
+                  <span>{t('erp.downloadBridge')}</span>
                 </button>
               </div>
             )}
@@ -2001,20 +2185,34 @@ export function ErpPurchasingPanel({
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. PO</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tgl / Target</th>
-                    <th className="px-3 py-2.5 font-semibold">Supplier</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Asal / Kurs</th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('No. PO', 'PO No.', '発注書番号')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Tgl / Target', 'Date / Expected', '日付 / 予定日')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">{tr('Supplier', 'Supplier', '仕入先')}</th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Asal / Kurs', 'Origin / Rate', '区分 / レート')}
+                    </th>
                     <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Total (IDR)</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">GRN / RI &amp; Transaksi Terkait</th>
-                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('GRN / RI & Transaksi Terkait', 'GRN / RI & Related Transactions', 'GRN / RI・関連取引')}
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      {tr('Status', 'Status', 'ステータス')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                   {paginatedPurchaseOrders.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                        Tidak ada Purchase Order pada filter ini.
+                        {tr(
+                          'Tidak ada Purchase Order pada filter ini.',
+                          'No Purchase Orders match this filter.',
+                          'このフィルターに一致する発注書はありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -2042,7 +2240,7 @@ export function ErpPurchasingPanel({
                             <div className="text-slate-800 dark:text-slate-200">{po.date || '-'}</div>
                             {po.expectedDate && (
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Target: {po.expectedDate}
+                                {tr('Target:', 'Expected:', '予定:')} {po.expectedDate}
                               </div>
                             )}
                           </td>
@@ -2053,7 +2251,7 @@ export function ErpPurchasingPanel({
                             <div className="text-slate-700 dark:text-slate-300">{po.originType}</div>
                             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                               {po.currency}
-                              {po.kurs !== 1 ? ` × ${po.kurs.toLocaleString('id-ID')}` : ''}
+                              {po.kurs !== 1 ? ` × ${formatNumber(po.kurs)}` : ''}
                             </div>
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -2080,12 +2278,16 @@ export function ErpPurchasingPanel({
                                 })
                               }
                               className="inline-flex flex-wrap items-center gap-1.5 text-left text-[11px] px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                              title="Klik untuk melihat rantai Transaksi Terkait (PR → PO → GRN → RI → VP)"
+                              title={tr(
+                                'Klik untuk melihat rantai Transaksi Terkait (PR → PO → GRN → RI → VP)',
+                                'Click to view Related Transaction chain (PR → PO → GRN → RI → VP)',
+                                'クリックして関連取引チェーン（PR → PO → GRN → RI → VP）を表示'
+                              )}
                             >
                               <Link2 className="w-3 h-3 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
                               {isStaleLegacyCompleted ? (
                                 <span className="text-[var(--warning)] dark:text-amber-300 font-medium">
-                                  Perlu Bridge v10 (Relasi)
+                                  {tr('Perlu Update Bridge (Relasi)', 'Needs Bridge Update (Links)', 'ブリッジ更新が必要')}
                                 </span>
                               ) : (
                                 <>
@@ -2100,8 +2302,8 @@ export function ErpPurchasingPanel({
                                     {relGrns.length > 0
                                       ? `${relGrns[0].docNo}${relGrns.length > 1 ? ` (+${relGrns.length - 1})` : ''}`
                                       : hasGrn
-                                        ? 'Sudah'
-                                        : 'Belum'}
+                                        ? tr('Sudah', 'Done', '済')
+                                        : tr('Belum', 'Pending', '未')}
                                   </span>
                                   <span className="text-slate-400">·</span>
                                   <span
@@ -2115,8 +2317,8 @@ export function ErpPurchasingPanel({
                                     {relRis.length > 0
                                       ? `${relRis[0].docNo}${relRis.length > 1 ? ` (+${relRis.length - 1})` : ''}`
                                       : hasRi
-                                        ? 'Sudah'
-                                        : 'Belum'}
+                                        ? tr('Sudah', 'Done', '済')
+                                        : tr('Belum', 'Pending', '未')}
                                   </span>
                                   {relVps.length > 0 && (
                                     <>
@@ -2183,22 +2385,26 @@ export function ErpPurchasingPanel({
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">{t('erpPanels.purchasing.grnLabel')}</p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {kpi.grnCount.toLocaleString('id-ID')} dok
+                  {formatNumber(kpi.grnCount)} {tr('dok', 'docs', '件')}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">{t('erpPanels.purchasing.prLabel')}</p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {kpi.prCount.toLocaleString('id-ID')} PR
+                  {formatNumber(kpi.prCount)} PR
                 </p>
                 <p className="text-[11px] text-amber-700 dark:text-amber-400 tabular-nums">
-                  Outstanding (Approved &amp; In Progress): {kpi.prOutstandingCount.toLocaleString('id-ID')}
+                  {tr(
+                    `Outstanding (Approved & In Progress): ${formatNumber(kpi.prOutstandingCount)}`,
+                    `Outstanding (Approved & In Progress): ${formatNumber(kpi.prOutstandingCount)}`,
+                    `未完了（承認済・進行中）: ${formatNumber(kpi.prOutstandingCount)}`
+                  )}
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">{t('erpPanels.purchasing.prtLabel')}</p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {kpi.returnCountSub.toLocaleString('id-ID')} dok
+                  {formatNumber(kpi.returnCountSub)} {tr('dok', 'docs', '件')}
                 </p>
                 <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {formatIdr(kpi.returnTotalSubIdr)}
@@ -2207,7 +2413,7 @@ export function ErpPurchasingPanel({
               <div className="p-3 rounded-lg bg-[var(--surface-2)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800">
                 <p className="text-slate-500 dark:text-slate-400">{t('erpPanels.purchasing.vpLabel')}</p>
                 <p className="mt-1 font-mono tabular-nums text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {kpi.vpCount.toLocaleString('id-ID')} dok
+                  {formatNumber(kpi.vpCount)} {tr('dok', 'docs', '件')}
                 </p>
                 <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {formatIdr(kpi.vpTotalIdr)}
@@ -2246,20 +2452,28 @@ export function ErpPurchasingPanel({
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">No. GRN</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Tanggal</th>
-                      <th className="px-3 py-2 font-semibold">Supplier</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Gudang</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">{tr('No. GRN', 'GRN No.', '入庫番号')}</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">{tr('Tanggal', 'Date', '日付')}</th>
+                      <th className="px-3 py-2 font-semibold">{tr('Supplier', 'Supplier', '仕入先')}</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">{tr('Gudang', 'Warehouse', '倉庫')}</th>
                       <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">Total (IDR)</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">PO / RI Terkait</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Status</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                        {tr('PO / RI Terkait', 'Related PO / RI', '関連 PO / RI')}
+                      </th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                        {tr('Status', 'Status', 'ステータス')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                     {paginatedGoodsReceipts.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada data penerimaan barang pada filter ini.
+                          {tr(
+                            'Tidak ada data penerimaan barang pada filter ini.',
+                            'No goods receipts match this filter.',
+                            'このフィルターに一致する入庫データはありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -2303,7 +2517,11 @@ export function ErpPurchasingPanel({
                                   })
                                 }
                                 className="inline-flex items-center gap-1.5 text-[11px] px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                                title="Klik untuk melihat Transaksi Terkait GRN ini"
+                                title={tr(
+                                  'Klik untuk melihat Transaksi Terkait GRN ini',
+                                  'Click to view Related Transactions for this GRN',
+                                  'クリックしてこのGRNの関連取引を表示'
+                                )}
                               >
                                 <Link2 className="w-3 h-3 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
                                 <span className={relPos.length > 0 ? 'font-mono text-slate-800 dark:text-slate-200' : 'text-slate-400'}>
@@ -2311,7 +2529,7 @@ export function ErpPurchasingPanel({
                                 </span>
                                 <span className="text-slate-400">·</span>
                                 <span className={relRis.length > 0 ? 'font-mono font-semibold text-sky-700 dark:text-sky-400' : 'text-slate-400'}>
-                                  RI: {relRis.length > 0 ? relRis[0].docNo : 'Belum'}
+                                  RI: {relRis.length > 0 ? relRis[0].docNo : tr('Belum', 'Pending', '未')}
                                 </span>
                               </button>
                             </td>
@@ -2364,19 +2582,31 @@ export function ErpPurchasingPanel({
                 <table className="w-full text-xs text-left border-collapse">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900 border-b border-[var(--border)] dark:border-slate-800 text-slate-600 dark:text-slate-400">
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">No. PR</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Tgl / Dipakai</th>
-                      <th className="px-3 py-2 font-semibold">Uraian Kebutuhan</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Gudang</th>
-                      <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">Estimasi (IDR)</th>
-                      <th className="px-3 py-2 font-semibold whitespace-nowrap">PO / Status</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">{tr('No. PR', 'PR No.', '依頼番号')}</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                        {tr('Tgl / Dipakai', 'Date / Needed', '日付 / 必要日')}
+                      </th>
+                      <th className="px-3 py-2 font-semibold">
+                        {tr('Uraian Kebutuhan', 'Requirement Description', '依頼内容')}
+                      </th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">{tr('Gudang', 'Warehouse', '倉庫')}</th>
+                      <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                        {tr('Estimasi (IDR)', 'Estimate (IDR)', '見積額 (IDR)')}
+                      </th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                        {tr('PO / Status', 'PO / Status', 'PO / ステータス')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                     {paginatedPurchaseRequests.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada data Purchase Request pada filter ini.
+                          {tr(
+                            'Tidak ada data Purchase Request pada filter ini.',
+                            'No Purchase Requests match this filter.',
+                            'このフィルターに一致する購買依頼はありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -2391,7 +2621,7 @@ export function ErpPurchasingPanel({
                               <div className="text-slate-800 dark:text-slate-200">{pr.date || '-'}</div>
                               {pr.neededDate && (
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  Pakai: {pr.neededDate}
+                                  {tr('Pakai:', 'Needed:', '必要日:')} {pr.neededDate}
                                 </div>
                               )}
                             </td>
@@ -2425,7 +2655,11 @@ export function ErpPurchasingPanel({
                                     })
                                   }
                                   className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                                  title="Klik untuk melihat Transaksi Terkait PR ini"
+                                  title={tr(
+                                    'Klik untuk melihat Transaksi Terkait PR ini',
+                                    'Click to view Related Transactions for this PR',
+                                    'クリックしてこのPRの関連取引を表示'
+                                  )}
                                 >
                                   <Link2 className="w-3 h-3 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
                                   <span
@@ -2438,8 +2672,8 @@ export function ErpPurchasingPanel({
                                     {relPos.length > 0
                                       ? `PO: ${relPos[0].docNo}${relPos.length > 1 ? ` (+${relPos.length - 1})` : ''}`
                                       : pr.statusPo
-                                        ? 'Sudah PO'
-                                        : 'Belum PO'}
+                                        ? tr('Sudah PO', 'PO Created', 'PO済')
+                                        : tr('Belum PO', 'No PO Yet', 'PO未作成')}
                                   </span>
                                 </button>
                                 <ErpStatusBadge statusCode={pr.statusCode} rawLabel={pr.statusLabel} />
@@ -2459,7 +2693,11 @@ export function ErpPurchasingPanel({
             <div className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--accent-text)] dark:text-[var(--accent)]" />
               <span>
-                Seluruh angka pembelian utama tetap mengacu pada Buku Besar agar 100% sinkron dengan Laporan Keuangan, sedangkan daftar PO, Penerimaan Barang (GRN), dan Permintaan Pembelian (PR) menyajikan alur pengadaan operasional beserta relasi transaksi terkait.
+                {tr(
+                  'Seluruh angka pembelian utama tetap mengacu pada Buku Besar agar 100% sinkron dengan Laporan Keuangan, sedangkan daftar PO, Penerimaan Barang (GRN), dan Permintaan Pembelian (PR) menyajikan alur pengadaan operasional beserta relasi transaksi terkait.',
+                  'All primary purchasing figures are reconciled to the General Ledger so they match the Financial Statements 100%, while PO, Goods Receipt (GRN), and Purchase Request (PR) tables show operational procurement workflows and related transaction links.',
+                  '主要な購買金額はすべて総勘定元帳と100%一致するよう照合されており、PO・入庫（GRN）・購買依頼（PR）の各一覧では実務の調達フローと関連書類リンクを確認できます。'
+                )}
               </span>
             </div>
           </div>
@@ -2481,7 +2719,7 @@ export function ErpPurchasingPanel({
                 <div className="flex items-center gap-2">
                   <Link2 className="w-4 h-4 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
                   <h3 className="text-sm font-semibold text-[var(--text)] dark:text-[#F4F4F5] truncate">
-                    Transaksi Terkait · {relatedModal.sourceType} {relatedModal.docNo}
+                    {tr('Transaksi Terkait', 'Related Transactions', '関連取引')} · {relatedModal.sourceType} {relatedModal.docNo}
                   </h3>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] dark:text-[#A1A1AA] truncate mt-0.5">
@@ -2492,7 +2730,7 @@ export function ErpPurchasingPanel({
                 type="button"
                 onClick={() => setRelatedModal(null)}
                 className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-3)] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                aria-label="Tutup"
+                aria-label={t('common.close')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2502,7 +2740,11 @@ export function ErpPurchasingPanel({
               {!data.relationsSupported && (
                 <div className="p-2.5 rounded-lg bg-[var(--warning-soft)] dark:bg-amber-950/30 border border-amber-500/40 text-xs text-[var(--warning)] dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    Bridge lokal belum v10 — perbarui ke <strong>Bridge v10</strong> agar seluruh relasi dokumen pengadaan tampil lengkap.
+                    {tr(
+                      'Bridge lokal perlu diperbarui ke versi terbaru agar seluruh relasi dokumen pengadaan tampil lengkap.',
+                      'Update the local Bridge to the latest version so all procurement document links are displayed completely.',
+                      'すべての調達関連書類を表示するには、ローカルブリッジを最新版に更新してください。'
+                    )}
                   </span>
                   <button
                     type="button"
@@ -2510,7 +2752,7 @@ export function ErpPurchasingPanel({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
-                    <span>Unduh v10</span>
+                    <span>{t('erp.downloadBridge')}</span>
                   </button>
                 </div>
               )}
@@ -2560,11 +2802,11 @@ export function ErpPurchasingPanel({
                       </span>
                       {isActiveStage ? (
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--on-accent)]">
-                          Dokumen Aktif
+                          {tr('Dokumen Aktif', 'Active Document', '現在の書類')}
                         </span>
                       ) : (
                         <span className="text-[11px] font-mono text-[var(--text-muted)] dark:text-[#A1A1AA]">
-                          {stage.docs.length} dokumen
+                          {formatNumber(stage.docs.length)} {tr('dokumen', 'documents', '件')}
                         </span>
                       )}
                     </div>
@@ -2591,7 +2833,11 @@ export function ErpPurchasingPanel({
                       </div>
                     ) : stage.docs.length === 0 ? (
                       <p className="text-[11px] text-[var(--text-subtle)] dark:text-[#71717A] italic">
-                        Tidak ada dokumen {stage.type} terkait.
+                        {tr(
+                          `Tidak ada dokumen ${stage.type} terkait.`,
+                          `No related ${stage.type} documents.`,
+                          `関連する ${stage.type} 書類はありません。`
+                        )}
                       </p>
                     ) : (
                       <div className="space-y-1.5">
@@ -2625,7 +2871,7 @@ export function ErpPurchasingPanel({
                                   onClick={() => handleJumpToRelatedDoc(doc)}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-[var(--surface-2)] hover:bg-[var(--accent)] hover:text-[var(--on-accent)] border border-[var(--border)] text-[var(--text)] transition-colors cursor-pointer"
                                 >
-                                  <span>Buka</span>
+                                  <span>{tr('Buka', 'Open', '開く')}</span>
                                   <ArrowRight className="w-3 h-3" />
                                 </button>
                               )}

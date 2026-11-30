@@ -87,6 +87,7 @@ export interface I18nContextValue {
   localeTag: string;
   setLocale: (next: LocaleCode) => void;
   t: (key: string, params?: Record<string, string | number>) => string;
+  tr: (idText: string, enText: string, jaText?: string) => string;
   formatNumber: (value: number | null | undefined, options?: Intl.NumberFormatOptions) => string;
   formatCurrency: (
     value: number | null | undefined,
@@ -106,6 +107,7 @@ const I18nContext = createContext<I18nContextValue>({
   localeTag: 'id-ID',
   setLocale: () => {},
   t: (key) => key,
+  tr: (idText) => idText,
   formatNumber: (v) => String(v ?? 0),
   formatCurrency: (v) => String(v ?? 0),
   formatDate: (v) => String(v ?? ''),
@@ -265,12 +267,22 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [localeTag]
   );
 
+  const tr = useCallback(
+    (idText: string, enText: string, jaText?: string): string => {
+      if (locale === 'en') return enText;
+      if (locale === 'ja') return jaText ?? enText;
+      return idText;
+    },
+    [locale]
+  );
+
   const ctxValue = useMemo<I18nContextValue>(
     () => ({
       locale,
       localeTag,
       setLocale,
       t,
+      tr,
       formatNumber,
       formatCurrency,
       formatDate,
@@ -282,6 +294,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localeTag,
       setLocale,
       t,
+      tr,
       formatNumber,
       formatCurrency,
       formatDate,

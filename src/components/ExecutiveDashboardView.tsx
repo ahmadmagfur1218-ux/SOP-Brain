@@ -99,7 +99,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   onSelectPendingRule,
   onRefreshPending,
 }) => {
-  const { t, formatNumber, formatDate } = useI18n();
+  const { t, tr, formatNumber, formatDate } = useI18n();
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'shared'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutCols, setLayoutCols] = useState<1 | 2>(2);
@@ -166,23 +166,32 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       {
         title: t('dashboard.starter1Title'),
         description: t('dashboard.starter1Desc'),
-        prompt:
+        prompt: tr(
           'Tampilkan rekap bulanan Pendapatan, HPP, dan Laba Bersih dari ERP mulai Maret 2026 dalam bentuk tabel untuk bahan presentasi grafik.',
+          'Show a monthly summary table of Revenue, COGS, and Net Income from ERP starting March 2026 for executive presentation charts.',
+          '2026年3月以降のERP月次売上・売上原価・純利益の推移を表形式でまとめてください（プレゼン用グラフ向け）。'
+        ),
       },
       {
         title: t('dashboard.starter2Title'),
         description: t('dashboard.starter2Desc'),
-        prompt:
+        prompt: tr(
           'Buatkan tabel top 10 customer dengan sisa piutang terbesar saat ini dari ERP untuk bahan presentasi diagram.',
+          'Create a table of the top 10 customers with the largest outstanding receivables in ERP for presentation charts.',
+          'ERPから未回収売掛金残高が最も大きい上位10社を表にまとめてください（プレゼン用グラフ向け）。'
+        ),
       },
       {
         title: t('dashboard.starter3Title'),
         description: t('dashboard.starter3Desc'),
-        prompt:
+        prompt: tr(
           'Ringkas total nilai perolehan dan sisa nilai buku aset tetap perusahaan per kategori dalam tabel untuk bahan presentasi.',
+          'Summarize total acquisition cost and remaining net book value of company fixed assets by category in a table for presentation.',
+          '会社の固定資産について、カテゴリ別の取得価額合計と残存簿価を表形式でまとめてください。'
+        ),
       },
     ],
-    [t]
+    [t, tr]
   );
 
   const quickActions = useMemo(

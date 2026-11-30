@@ -254,7 +254,7 @@ export function ErpFinancePanel({
   onAskAiQuestion,
   onDownloadBridge,
 }: ErpFinancePanelProps) {
-  const { t } = useI18n();
+  const { t, tr, localeTag, formatNumber } = useI18n();
   const [data, setData] = useState<ErpFinanceQueryResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -300,16 +300,28 @@ export function ErpFinancePanel({
             cache: 'no-store',
             headers: { Authorization: `Bearer ${token}` },
           },
-          'Gagal memuat data Keuangan ERP (m2_*).'
+          tr(
+            'Gagal memuat data Keuangan ERP.',
+            'Failed to load ERP Finance data.',
+            'ERP財務データの読み込みに失敗しました。'
+          )
         );
         setData(json);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data Keuangan ERP.');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal memuat data Keuangan ERP.',
+                'Failed to load ERP Finance data.',
+                'ERP財務データの読み込みに失敗しました。'
+              )
+        );
       } finally {
         setLoading(false);
       }
     },
-    [idToken]
+    [idToken, tr]
   );
 
   useEffect(() => {
@@ -368,7 +380,7 @@ export function ErpFinancePanel({
 
   if (errorMsg && !data) {
     if (isAccessDeniedError(errorMsg)) {
-      return <AccessDeniedView compact menuLabel="Finance & Accounting" />;
+      return <AccessDeniedView compact menuLabel={t('menu.erpFinance')} />;
     }
     const needsUpgrade = /404|Endpoint tidak ditemukan|\/finance/i.test(errorMsg);
     return (
@@ -376,13 +388,21 @@ export function ErpFinancePanel({
         <div className="flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-semibold">Data Keuangan ERP belum dapat dimuat</p>
+            <p className="font-semibold">
+              {tr(
+                'Data Keuangan ERP belum dapat dimuat',
+                'ERP Finance data could not be loaded',
+                'ERP財務データを読み込めませんでした'
+              )}
+            </p>
             <p className="leading-relaxed">{errorMsg}</p>
             {needsUpgrade && (
               <p className="leading-relaxed text-rose-800 dark:text-rose-300">
-                Bridge lokal di PC Anda masih versi sebelumnya. Unduh{' '}
-                <code>erp-mysql-bridge.mjs</code> versi terbaru (v5) di bawah ini agar endpoint{' '}
-                <code>/finance</code> dan aturan cut-off Maret 2026 aktif.
+                {tr(
+                  'Bridge lokal di server Anda masih versi lama. Unduh erp-mysql-bridge.mjs versi terbaru di bawah ini agar modul Keuangan aktif.',
+                  'Your local ERP bridge is running an older version. Download the latest erp-mysql-bridge.mjs below to enable the Finance module.',
+                  'ローカルERPブリッジのバージョンが古いため、最新の erp-mysql-bridge.mjs をダウンロードして財務モジュールを有効にしてください。'
+                )}
               </p>
             )}
           </div>
@@ -394,7 +414,7 @@ export function ErpFinancePanel({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Unduh Bridge v5 (.mjs)</span>
+            <span>{t('erp.downloadBridge')}</span>
           </button>
           <button
             type="button"
@@ -402,7 +422,7 @@ export function ErpFinancePanel({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-lg cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Coba Lagi</span>
+            <span>{tr('Coba Lagi', 'Try Again', '再試行')}</span>
           </button>
         </div>
       </div>
@@ -419,34 +439,35 @@ export function ErpFinancePanel({
         </div>
       )}
 
-      {/* Active Cut-Off Policy & Local DB Journal Coverage Notice */}
+      {/* Active Cut-Off Policy & Journal Coverage Notice */}
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-700 dark:text-slate-300 space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Info className="w-4 h-4 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
             <span>
-              <strong>Aturan Cut-Off Aktif:</strong> Transaksi operasional &amp; Laba Rugi dihitung mulai{' '}
-              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                1 Maret 2026
-              </span>{' '}
-              (di bawah Maret 2026 diabaikan), <strong>kecuali Hutang (2101*) &amp; Piutang (1102*)</strong> yang tetap membawa saldo terbuka sebelumnya.
+              <strong>{tr('Aturan Cut-Off Aktif:', 'Active Cut-Off Rule:', '適用カットオフルール:')}</strong>{' '}
+              {tr(
+                'Transaksi operasional & Laba Rugi dihitung mulai 1 Maret 2026 (di bawah Maret 2026 diabaikan), kecuali Hutang (2101*) & Piutang (1102*) yang tetap membawa saldo terbuka sebelumnya.',
+                'Operational & P&L transactions are calculated from March 1, 2026 onward (prior periods excluded), except Payables (2101*) & Receivables (1102*) which carry forward open balances.',
+                '営業取引および損益は2026年3月1日以降を集計（それ以前は除外）しますが、買掛金（2101*）・売掛金（1102*）は未決済残高を繰り越します。'
+              )}
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            Live: {new Date(data.fetchedAt).toLocaleTimeString('id-ID')}
+            Live: {new Date(data.fetchedAt).toLocaleTimeString(localeTag)}
           </span>
         </div>
         <div className="pl-6 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
           <span>
-            Jurnal DB lokal:{' '}
+            {tr('Rentang jurnal tercatat:', 'Recorded journal range:', '記録済仕訳期間:')}{' '}
             <strong className="font-mono text-slate-700 dark:text-slate-300">
-              {data.coverage.minDateAll || '-'} s/d {data.coverage.maxDateAll || '-'}
+              {data.coverage.minDateAll || '-'} – {data.coverage.maxDateAll || '-'}
             </strong>{' '}
-            ({data.coverage.totalRowsAll.toLocaleString('id-ID')} baris)
+            ({formatNumber(data.coverage.totalRowsAll)} {t('common.rows')})
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            Jurnal ≥ Mar 2026:{' '}
+            {tr('Jurnal ≥ Mar 2026:', 'Journals ≥ Mar 2026:', '2026年3月以降の仕訳:')}{' '}
             <strong
               className={`font-mono ${
                 data.coverage.totalRowsActive > 0
@@ -454,14 +475,19 @@ export function ErpFinancePanel({
                   : 'text-amber-700 dark:text-amber-400'
               }`}
             >
-              {data.coverage.totalRowsActive.toLocaleString('id-ID')} baris
+              {formatNumber(data.coverage.totalRowsActive)} {t('common.rows')}
             </strong>
           </span>
           {data.coverage.anomalyCount > 0 && (
             <>
               <span aria-hidden="true">·</span>
               <span className="text-amber-700 dark:text-amber-400">
-                {data.coverage.anomalyCount} akun anomali overflow (&gt;10¹⁴) otomatis dikecualikan dari KPI
+                {formatNumber(data.coverage.anomalyCount)}{' '}
+                {tr(
+                  'akun anomali overflow (>10¹⁴) otomatis dikecualikan dari KPI',
+                  'overflow anomaly accounts (>10¹⁴) automatically excluded from KPIs',
+                  '件の異常値勘定（>10¹⁴）をKPI集計から自動除外'
+                )}
               </span>
             </>
           )}
@@ -472,10 +498,11 @@ export function ErpFinancePanel({
         <div className="bg-[var(--warning-soft)] dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-xl px-4 py-3 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <p className="leading-relaxed">
-            Database ERP yang terhubung saat ini memiliki jurnal terakhir tanggal{' '}
-            <strong className="font-mono">{data.coverage.maxDateAll || '-'}</strong> (belum ada transaksi jurnal ≥{' '}
-            <strong className="font-mono">2026-03-01</strong>). Oleh karena itu Laba Rugi mulai Maret 2026 masih bernilai Rp 0, sedangkan saldo{' '}
-            <strong>Hutang &amp; Piutang</strong> di bawah tetap tampil penuh dari carry-over. Begitu database diperbarui dengan data Maret 2026 ke atas, seluruh angka Laba Rugi &amp; Neraca akan langsung terisi otomatis.
+            {tr(
+              `Data ERP yang terhubung saat ini memiliki jurnal terakhir tanggal ${data.coverage.maxDateAll || '-'} (belum ada transaksi jurnal ≥ 2026-03-01). Oleh karena itu Laba Rugi mulai Maret 2026 masih bernilai Rp 0, sedangkan saldo Hutang & Piutang di bawah tetap tampil penuh dari carry-over.`,
+              `The connected ERP currently has its latest journal entry on ${data.coverage.maxDateAll || '-'} (no journal entries ≥ 2026-03-01 yet). Therefore P&L from March 2026 is currently Rp 0, while Receivables & Payables below still show full carry-over balances.`,
+              `接続中のERPの最新仕訳日は ${data.coverage.maxDateAll || '-'} です（2026-03-01以降の仕訳はまだありません）。そのため2026年3月以降の損益はRp 0ですが、売掛金・買掛金は繰越残高を全額表示しています。`
+            )}
           </p>
         </div>
       )}
@@ -484,19 +511,28 @@ export function ErpFinancePanel({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Pendapatan Usaha (≥ Mar 2026)
+            {tr(
+              'Pendapatan Usaha (≥ Mar 2026)',
+              'Operating Revenue (≥ Mar 2026)',
+              '営業収益（2026年3月以降）'
+            )}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-slate-900 dark:text-slate-100">
             {fmtIdr(data.kpi.revenue)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Laba Kotor: {fmtIdr(data.kpi.grossProfit)} · Margin {data.kpi.grossMarginPct}%
+            {tr('Laba Kotor', 'Gross Profit', '売上総利益')}: {fmtIdr(data.kpi.grossProfit)} ·{' '}
+            {tr('Margin', 'Margin', '利益率')} {data.kpi.grossMarginPct}%
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Laba / (Rugi) Bersih (≥ Mar 2026)
+            {tr(
+              'Laba / (Rugi) Bersih (≥ Mar 2026)',
+              'Net Profit / (Loss) (≥ Mar 2026)',
+              '当期純利益 / (損失)（2026年3月以降）'
+            )}
           </p>
           <p
             className={`mt-1 font-mono tabular-nums text-xl font-bold ${
@@ -516,41 +552,75 @@ export function ErpFinancePanel({
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total Piutang / AR (Kumulatif)
+            {tr(
+              'Total Piutang / AR (Kumulatif)',
+              'Total Receivables / AR (Cumulative)',
+              '売掛金合計 / AR（累計）'
+            )}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-[var(--accent-text)] dark:text-[var(--accent)]">
             {fmtIdr(data.kpi.totalArJournal)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Carry-over &lt; Mar: {fmtIdr(data.kpi.totalArCarryOver)} · Faktur JT: {data.kpi.arOverdueCount}
+            {tr('Carry-over < Mar', 'Carry-over < Mar', '繰越 (<3月)')}:{' '}
+            {fmtIdr(data.kpi.totalArCarryOver)} · {tr('Faktur JT', 'Overdue Inv', '期限超過')}:{' '}
+            {formatNumber(data.kpi.arOverdueCount)}
           </p>
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total Hutang / AP (Kumulatif)
+            {tr(
+              'Total Hutang / AP (Kumulatif)',
+              'Total Payables / AP (Cumulative)',
+              '買掛金合計 / AP（累計）'
+            )}
           </p>
           <p className="mt-1 font-mono tabular-nums text-xl font-bold text-amber-700 dark:text-amber-400">
             {fmtIdr(data.kpi.totalApJournal)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Carry-over &lt; Mar: {fmtIdr(data.kpi.totalApCarryOver)} · Mutasi ≥ Mar: {fmtIdr(data.kpi.totalApPeriod)}
+            {tr('Carry-over < Mar', 'Carry-over < Mar', '繰越 (<3月)')}:{' '}
+            {fmtIdr(data.kpi.totalApCarryOver)} · {tr('Mutasi ≥ Mar', 'Activity ≥ Mar', '3月以降')}:{' '}
+            {fmtIdr(data.kpi.totalApPeriod)}
           </p>
         </div>
       </div>
 
-      {/* Quick Tanya AI Prompts for Finance */}
+      {/* Quick Ask AI Prompts for Finance */}
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
           <MessageSquareText className="w-4 h-4 text-[var(--accent-text)] dark:text-[var(--accent)] shrink-0" />
-          <span>Analisa langsung Keuangan &amp; Hutang Piutang (m2_*) lewat Tanya AI:</span>
+          <span>
+            {tr(
+              'Analisa langsung Keuangan & Hutang Piutang lewat Tanya AI:',
+              'Analyze live Finance, Payables & Receivables with Ask AI:',
+              'AIアシスタントで財務・売掛金・買掛金データを分析:'
+            )}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[
-            'Ringkas Laba Rugi sejak Maret 2026 dari ERP',
-            'Cek total Hutang dan Piutang aktif termasuk carry-over sebelum Maret 2026',
-            'Bagaimana aging piutang yang sudah jatuh tempo saat ini?',
-            'Siapa top 10 supplier dengan saldo hutang terbesar?',
+            tr(
+              'Ringkas Laba Rugi sejak Maret 2026 dari ERP',
+              'Summarize Profit & Loss from March 2026 onward in ERP',
+              '2026年3月以降のERP損益計算書を要約してください'
+            ),
+            tr(
+              'Cek total Hutang dan Piutang aktif termasuk carry-over sebelum Maret 2026',
+              'Check total active Payables & Receivables including pre-March 2026 carry-over',
+              '2026年3月以前の繰越を含む有効な買掛金・売掛金合計を確認してください'
+            ),
+            tr(
+              'Bagaimana aging piutang yang sudah jatuh tempo saat ini?',
+              'What is the current overdue receivables aging breakdown?',
+              '現在の期限超過売掛金のエイジング内訳を教えてください'
+            ),
+            tr(
+              'Siapa top 10 supplier dengan saldo hutang terbesar?',
+              'Who are the top 10 suppliers with the largest payable balances?',
+              '買掛金残高が大きい上位10社の仕入先を教えてください'
+            ),
           ].map((prompt) => (
             <button
               key={prompt}
@@ -571,7 +641,11 @@ export function ErpFinancePanel({
         minDate={ACTIVE_CUTOFF_DATE}
         searchValue={searchInput}
         appliedSearchValue={appliedSearch}
-        searchPlaceholder="Cari nomor atau nama akun COA (misal: 110201, 210101, BANK, SALARY)..."
+        searchPlaceholder={tr(
+          'Cari nomor atau nama akun COA (misal: 110201, 210101, BANK, SALARY)...',
+          'Search COA account code or name (e.g. 110201, 210101, BANK, SALARY)...',
+          '勘定科目コードまたは科目名を検索（例: 110201, 210101, BANK）...'
+        )}
         loading={loading}
         onPeriodChange={(nextFrom, nextTo) => {
           setPreset('custom');
@@ -593,25 +667,31 @@ export function ErpFinancePanel({
       <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)] dark:border-slate-800 pb-2">
         {(
           [
-            { id: 'pnl', label: `Laba Rugi ≥ Mar 2026 (${data.pnlAccounts.length})` },
+            {
+              id: 'pnl',
+              label: `${tr('Laba Rugi ≥ Mar 2026', 'Profit & Loss ≥ Mar 2026', '損益計算書（2026年3月以降）')} (${formatNumber(data.pnlAccounts.length)})`,
+            },
             {
               id: 'arap',
-              label: `Hutang & Piutang Kumulatif (${data.arAccounts.length + data.apAccounts.length})`,
+              label: `${tr('Hutang & Piutang Kumulatif', 'Cumulative AR & AP', '売掛金・買掛金（累計）')} (${formatNumber(data.arAccounts.length + data.apAccounts.length)})`,
             },
-            { id: 'coa', label: `Neraca / Mutasi COA (${data.balanceSheetAccounts.length})` },
+            {
+              id: 'coa',
+              label: `${tr('Neraca / Mutasi COA', 'Balance Sheet / COA Activity', '貸借対照表 / 勘定科目推移')} (${formatNumber(data.balanceSheetAccounts.length)})`,
+            },
           ] as const
-        ).map((t) => (
+        ).map((tabItem) => (
           <button
-            key={t.id}
+            key={tabItem.id}
             type="button"
-            onClick={() => setSubTab(t.id)}
+            onClick={() => setSubTab(tabItem.id)}
             className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-              subTab === t.id
+              subTab === tabItem.id
                 ? 'bg-[var(--accent-soft)] dark:bg-[var(--accent-soft)] text-[var(--accent-text)] dark:text-[var(--accent)] font-semibold'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--surface-2)] dark:hover:bg-slate-900'
             }`}
           >
-            {t.label}
+            {tabItem.label}
           </button>
         ))}
       </div>
@@ -624,15 +704,24 @@ export function ErpFinancePanel({
             <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800 flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Ikhtisar Laba Rugi ({data.period.dateFrom} s/d {data.period.dateTo || 'Sekarang'})
+                  {tr('Ikhtisar Laba Rugi', 'Profit & Loss Summary', '損益サマリー')} ({data.period.dateFrom} –{' '}
+                  {data.period.dateTo || tr('Sekarang', 'Present', '現在')})
                 </h3>
                 <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  Sistem Periodik · Presisi 2 Desimal
+                  {tr(
+                    'Sistem Periodik · Presisi 2 Desimal',
+                    'Periodic System · 2-Decimal Precision',
+                    '定期棚卸法・小数第2位精度'
+                  )}
                 </span>
               </div>
               {data.kpi.revenue > 0 && !data.kpi.hasOpeningClosingInput && (
                 <div className="px-4 py-2 bg-[var(--warning-soft)] dark:bg-amber-950/30 border-b border-amber-200/70 dark:border-amber-800/50 text-[11px] text-amber-900 dark:text-amber-200">
-                  Sistem Periodik: Akun Opening/Closing Balance (<code>520101*</code>/<code>520102*</code>) masih Rp 0 pada periode ini, sehingga HPP masih mencerminkan pembelian berjalan.
+                  {tr(
+                    'Sistem Periodik: Akun Opening/Closing Balance (520101*/520102*) masih Rp 0 pada periode ini, sehingga HPP masih mencerminkan pembelian berjalan.',
+                    'Periodic System: Opening/Closing Balance accounts (520101*/520102*) are Rp 0 in this period, so COGS reflects ongoing purchases.',
+                    '定期棚卸法：この期間の期首/期末棚卸高（520101*/520102*）がRp 0のため、売上原価は当期仕入額を反映しています。'
+                  )}
                 </div>
               )}
               <div className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
@@ -736,28 +825,36 @@ export function ErpFinancePanel({
             <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800 flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Tren Laba Rugi Bulanan (≥ Maret 2026)
+                  {tr(
+                    'Tren Laba Rugi Bulanan (≥ Maret 2026)',
+                    'Monthly Profit & Loss Trend (≥ March 2026)',
+                    '月次損益推移（2026年3月以降）'
+                  )}
                 </h3>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Urut kronologis
+                  {tr('Urut kronologis', 'Chronological', '時系列順')}
                 </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3 py-2.5 font-semibold">Bulan</th>
-                      <th className="px-3 py-2.5 font-semibold text-right">Revenue</th>
-                      <th className="px-3 py-2.5 font-semibold text-right">Total COGS</th>
-                      <th className="px-3 py-2.5 font-semibold text-right">Gross Profit</th>
-                      <th className="px-3 py-2.5 font-semibold text-right">After Tax</th>
+                      <th className="px-3 py-2.5 font-semibold">{tr('Bulan', 'Month', '月')}</th>
+                      <th className="px-3 py-2.5 font-semibold text-right">{tr('Revenue', 'Revenue', '収益')}</th>
+                      <th className="px-3 py-2.5 font-semibold text-right">{tr('Total COGS', 'Total COGS', '売上原価')}</th>
+                      <th className="px-3 py-2.5 font-semibold text-right">{tr('Gross Profit', 'Gross Profit', '売上総利益')}</th>
+                      <th className="px-3 py-2.5 font-semibold text-right">{tr('After Tax', 'After Tax', '税引後利益')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {data.monthlyPnl.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                          Belum ada transaksi jurnal Laba Rugi sejak 1 Maret 2026 di database yang terhubung.
+                          {tr(
+                            'Belum ada transaksi jurnal Laba Rugi sejak 1 Maret 2026.',
+                            'No Profit & Loss journal transactions recorded since March 1, 2026.',
+                            '2026年3月1日以降の損益仕訳データはまだありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -811,26 +908,34 @@ export function ErpFinancePanel({
           <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800">
               <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Rincian Akun Laba Rugi (COA 4*–9* · ≥ Maret 2026)
+                {tr(
+                  'Rincian Akun Laba Rugi (COA 4*–9* · ≥ Maret 2026)',
+                  'Profit & Loss Account Details (COA 4*–9* · ≥ March 2026)',
+                  '損益勘定科目内訳（COA 4*–9*・2026年3月以降）'
+                )}
               </h3>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="px-4 py-2.5 font-semibold">No. Akun</th>
-                    <th className="px-4 py-2.5 font-semibold">Nama Akun</th>
-                    <th className="px-4 py-2.5 font-semibold">Kelompok</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Debit</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Kredit</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Saldo Bersih</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('No. Akun', 'Account No.', '勘定コード')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Nama Akun', 'Account Name', '勘定科目名')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Kelompok', 'Group', '区分')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Debit', 'Debit', '借方')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Kredit', 'Credit', '貸方')}</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">{tr('Saldo Bersih', 'Net Balance', '純残高')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {data.pnlAccounts.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        Belum ada mutasi akun Laba Rugi pada periode ≥ Maret 2026.
+                        {tr(
+                          'Belum ada mutasi akun Laba Rugi pada periode ≥ Maret 2026.',
+                          'No Profit & Loss account activity in period ≥ March 2026.',
+                          '2026年3月以降の損益勘定の動きはまだありません。'
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -880,17 +985,39 @@ export function ErpFinancePanel({
                 {t('erpPanels.finance.arAgingTitle')}
               </h3>
               <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                Total: {fmtIdr(data.arAging.totalAmount)} ({data.arAging.totalCount} faktur · Carry-over &lt; Mar:{' '}
-                {data.arAging.carryOverCount} faktur / {fmtIdr(data.arAging.carryOverAmount)})
+                {tr('Total', 'Total', '合計')}: {fmtIdr(data.arAging.totalAmount)} (
+                {formatNumber(data.arAging.totalCount)} {tr('faktur', 'invoices', '件')} ·{' '}
+                {tr('Carry-over < Mar', 'Carry-over < Mar', '繰越 (<3月)')}:{' '}
+                {formatNumber(data.arAging.carryOverCount)} / {fmtIdr(data.arAging.carryOverAmount)})
               </span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
               {[
-                { label: 'Belum Jatuh Tempo', bucket: data.arAging.current, tone: 'text-emerald-700 dark:text-emerald-400' },
-                { label: 'Lewat 1–30 Hari', bucket: data.arAging.days1to30, tone: 'text-amber-700 dark:text-amber-400' },
-                { label: 'Lewat 31–60 Hari', bucket: data.arAging.days31to60, tone: 'text-amber-700 dark:text-amber-400' },
-                { label: 'Lewat 61–90 Hari', bucket: data.arAging.days61to90, tone: 'text-rose-700 dark:text-rose-400' },
-                { label: 'Lewat > 90 Hari', bucket: data.arAging.over90, tone: 'text-rose-700 dark:text-rose-400' },
+                {
+                  label: tr('Belum Jatuh Tempo', 'Not Yet Due', '期日未到来'),
+                  bucket: data.arAging.current,
+                  tone: 'text-emerald-700 dark:text-emerald-400',
+                },
+                {
+                  label: tr('Lewat 1–30 Hari', '1–30 Days Overdue', '1〜30日超過'),
+                  bucket: data.arAging.days1to30,
+                  tone: 'text-amber-700 dark:text-amber-400',
+                },
+                {
+                  label: tr('Lewat 31–60 Hari', '31–60 Days Overdue', '31〜60日超過'),
+                  bucket: data.arAging.days31to60,
+                  tone: 'text-amber-700 dark:text-amber-400',
+                },
+                {
+                  label: tr('Lewat 61–90 Hari', '61–90 Days Overdue', '61〜90日超過'),
+                  bucket: data.arAging.days61to90,
+                  tone: 'text-rose-700 dark:text-rose-400',
+                },
+                {
+                  label: tr('Lewat > 90 Hari', '> 90 Days Overdue', '90日超'),
+                  bucket: data.arAging.over90,
+                  tone: 'text-rose-700 dark:text-rose-400',
+                },
               ].map((b) => (
                 <div
                   key={b.label}
@@ -901,7 +1028,7 @@ export function ErpFinancePanel({
                     {fmtIdr(b.bucket.amount)}
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {b.bucket.count.toLocaleString('id-ID')} faktur
+                    {formatNumber(b.bucket.count)} {tr('faktur', 'invoices', '件')}
                   </p>
                 </div>
               ))}
@@ -913,24 +1040,34 @@ export function ErpFinancePanel({
             <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800">
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Akun COA Piutang (1102* · Kumulatif)
+                  {tr(
+                    'Akun COA Piutang (1102* · Kumulatif)',
+                    'Receivables COA Accounts (1102* · Cumulative)',
+                    '売掛金勘定科目（1102*・累計）'
+                  )}
                 </h3>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Akun</th>
+                      <th className="px-3.5 py-2 font-semibold">{tr('Akun', 'Account', '勘定科目')}</th>
                       <th className="px-3.5 py-2 font-semibold text-right">&lt; Mar 2026</th>
                       <th className="px-3.5 py-2 font-semibold text-right">≥ Mar 2026</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Total Saldo</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Total Saldo', 'Total Balance', '残高合計')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {data.arAccounts.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada mutasi akun Piutang.
+                          {tr(
+                            'Tidak ada mutasi akun Piutang.',
+                            'No Receivable account activity.',
+                            '売掛金勘定の動きはありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -960,24 +1097,34 @@ export function ErpFinancePanel({
             <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800">
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Akun COA Hutang (2101* · Kumulatif)
+                  {tr(
+                    'Akun COA Hutang (2101* · Kumulatif)',
+                    'Payables COA Accounts (2101* · Cumulative)',
+                    '買掛金勘定科目（2101*・累計）'
+                  )}
                 </h3>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Akun</th>
+                      <th className="px-3.5 py-2 font-semibold">{tr('Akun', 'Account', '勘定科目')}</th>
                       <th className="px-3.5 py-2 font-semibold text-right">&lt; Mar 2026</th>
                       <th className="px-3.5 py-2 font-semibold text-right">≥ Mar 2026</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Total Saldo</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Total Saldo', 'Total Balance', '残高合計')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {data.apAccounts.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada mutasi akun Hutang.
+                          {tr(
+                            'Tidak ada mutasi akun Hutang.',
+                            'No Payable account activity.',
+                            '買掛金勘定の動きはありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1017,16 +1164,24 @@ export function ErpFinancePanel({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Customer / Kontak</th>
+                      <th className="px-3.5 py-2 font-semibold">
+                        {tr('Customer / Kontak', 'Customer / Contact', '顧客 / 取引先')}
+                      </th>
                       <th className="px-3.5 py-2 font-semibold text-right">&lt; Mar 2026</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Total Piutang</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Total Piutang', 'Total Receivables', '売掛金合計')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {data.topArContacts.length === 0 ? (
                       <tr>
                         <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada saldo piutang per kontak.
+                          {tr(
+                            'Tidak ada saldo piutang per kontak.',
+                            'No receivable balances by contact.',
+                            '取引先別の売掛残高はありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1061,16 +1216,24 @@ export function ErpFinancePanel({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2 font-semibold">Supplier / Kontak</th>
+                      <th className="px-3.5 py-2 font-semibold">
+                        {tr('Supplier / Kontak', 'Supplier / Contact', '仕入先 / 取引先')}
+                      </th>
                       <th className="px-3.5 py-2 font-semibold text-right">&lt; Mar 2026</th>
-                      <th className="px-3.5 py-2 font-semibold text-right">Total Hutang</th>
+                      <th className="px-3.5 py-2 font-semibold text-right">
+                        {tr('Total Hutang', 'Total Payables', '買掛金合計')}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {data.topApContacts.length === 0 ? (
                       <tr>
                         <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
-                          Tidak ada saldo hutang per kontak.
+                          {tr(
+                            'Tidak ada saldo hutang per kontak.',
+                            'No payable balances by contact.',
+                            '取引先別の買掛残高はありません。'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1104,34 +1267,62 @@ export function ErpFinancePanel({
           <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Akun Neraca &amp; Nilai Persediaan (COA 1*–3*) · AR/AP Kumulatif &amp; Akun Lainnya ≥ Maret 2026
+                {tr(
+                  'Akun Neraca & Nilai Persediaan (COA 1*–3*) · AR/AP Kumulatif & Akun Lainnya ≥ Maret 2026',
+                  'Balance Sheet & Inventory Valuation Accounts (COA 1*–3*) · Cumulative AR/AP & Others ≥ March 2026',
+                  '貸借対照表・在庫評価勘定（COA 1*–3*）・AR/AP累計・その他2026年3月以降'
+                )}
               </h3>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Akun non-AR/AP mengabaikan transaksi &lt; 2026-03-01
+                {tr(
+                  'Akun non-AR/AP mengabaikan transaksi < 2026-03-01',
+                  'Non-AR/AP accounts exclude transactions < 2026-03-01',
+                  'AR/AP以外の勘定は2026-03-01以前の取引を除外'
+                )}
               </span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              <strong className="text-slate-800 dark:text-slate-200">Nilai Persediaan, HPP &amp; Neraca (dengan Gudang Intransit):</strong>{' '}
-              Secara akuntansi, nilai barang di Gudang Intransit (sudah di-DO, belum di-SI) tetap termasuk dalam saldo persediaan &amp; Neraca hingga Sales Invoice diinput.
+              <strong className="text-slate-800 dark:text-slate-200">
+                {tr(
+                  'Nilai Persediaan, HPP & Neraca (termasuk Gudang Intransit):',
+                  'Inventory Valuation, COGS & Balance Sheet (including In-Transit):',
+                  '在庫評価・売上原価・貸借対照表（輸送中在庫を含む）:'
+                )}
+              </strong>{' '}
+              {tr(
+                'Secara akuntansi, nilai barang di Gudang Intransit (sudah di-DO, belum di-SI) tetap termasuk dalam saldo persediaan & Neraca hingga Sales Invoice diinput.',
+                'For accounting purposes, goods in In-Transit warehouses (delivered via DO, awaiting Sales Invoice) remain included in Inventory & Balance Sheet balances until invoiced.',
+                '会計上、輸送中倉庫の商品（出荷済・請求未発行）は売上請求が計上されるまで在庫残高および貸借対照表に含まれます。'
+              )}
             </p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[var(--surface-2)] dark:bg-slate-900/90 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                  <th className="px-4 py-2.5 font-semibold">No. Akun</th>
-                  <th className="px-4 py-2.5 font-semibold">Nama Akun</th>
-                  <th className="px-4 py-2.5 font-semibold">Kelompok</th>
-                  <th className="px-4 py-2.5 font-semibold text-right">Carry-Over &lt; Mar</th>
-                  <th className="px-4 py-2.5 font-semibold text-right">Mutasi ≥ Mar</th>
-                  <th className="px-4 py-2.5 font-semibold text-right">Saldo Aktif</th>
+                  <th className="px-4 py-2.5 font-semibold">{tr('No. Akun', 'Account No.', '勘定コード')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tr('Nama Akun', 'Account Name', '勘定科目名')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tr('Kelompok', 'Group', '区分')}</th>
+                  <th className="px-4 py-2.5 font-semibold text-right">
+                    {tr('Carry-Over < Mar', 'Carry-Over < Mar', '繰越 (<3月)')}
+                  </th>
+                  <th className="px-4 py-2.5 font-semibold text-right">
+                    {tr('Mutasi ≥ Mar', 'Activity ≥ Mar', '3月以降推移')}
+                  </th>
+                  <th className="px-4 py-2.5 font-semibold text-right">
+                    {tr('Saldo Aktif', 'Active Balance', '有効残高')}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {data.balanceSheetAccounts.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                      Tidak ada baris akun Neraca yang sesuai filter.
+                      {tr(
+                        'Tidak ada baris akun Neraca yang sesuai filter.',
+                        'No Balance Sheet accounts match the filter.',
+                        '条件に一致する貸借対照表勘定はありません。'
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -1144,12 +1335,12 @@ export function ErpFinancePanel({
                         {acc.accountName}
                         {acc.isArAp && (
                           <span className="ml-2 text-[11px] font-medium text-[var(--accent-text)] dark:text-[var(--accent)]">
-                            · Kumulatif AR/AP
+                            · {tr('Kumulatif AR/AP', 'Cumulative AR/AP', '累計 AR/AP')}
                           </span>
                         )}
                         {acc.hasAnomaly && (
                           <span className="ml-2 text-[11px] font-medium text-amber-700 dark:text-amber-400">
-                            · Anomali overflow
+                            · {tr('Anomali overflow', 'Overflow anomaly', '異常値')}
                           </span>
                         )}
                       </td>

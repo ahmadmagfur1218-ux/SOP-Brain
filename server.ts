@@ -46,6 +46,18 @@ import {
   testErpMysqlConnection,
   type ErpStockAiContext,
 } from './server/erpMysql.ts';
+import {
+  buildAccurateAiContext,
+  invalidateAccurateCache,
+  isAccurateProviderActive,
+  queryAccurateAssetsData,
+  queryAccurateFinanceData,
+  queryAccuratePurchasingData,
+  queryAccurateSalesData,
+  queryAccurateWarehousesMaster,
+  queryAccurateWarehouseStock,
+  testAccurateConnection,
+} from './server/erpAccurate.ts';
 import { invalidateErpSalesBiCache, queryErpSalesBiData } from './server/erpSalesBi.ts';
 import {
   invalidateErpPurchasingBiCache,
@@ -803,13 +815,15 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // External ERP MySQL (Read-Only) connection status & diagnostics
+  // External ERP (Accurate Online API or MySQL Read-Only) connection status & diagnostics
   app.get('/api/erp/status', requireAuth, async (_req: AuthRequest, res: Response) => {
     try {
-      const status = await testErpMysqlConnection();
+      const status = isAccurateProviderActive()
+        ? await testAccurateConnection()
+        : await testErpMysqlConnection();
       res.json(status);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Gagal memeriksa koneksi MySQL ERP.';
+      const message = err instanceof Error ? err.message : 'Gagal memeriksa koneksi ERP.';
       res.status(500).json({ configured: true, connected: false, error: message });
     }
   });
@@ -833,7 +847,7 @@ async function startServer() {
       const bypassCache = req.query.refresh === '1';
       const limit = Number(req.query.limit) || 100;
 
-      const data = await queryErpWarehouseStock({
+      const stockParams = {
         search,
         warehouse,
         category,
@@ -843,16 +857,19 @@ async function startServer() {
         qtySort,
         limit,
         bypassCache,
-      });
+      };
+      const data = isAccurateProviderActive()
+        ? await queryAccurateWarehouseStock(stockParams)
+        : await queryErpWarehouseStock(stockParams);
       res.json(data);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data stok gudang dari MySQL ERP.';
+        err instanceof Error ? err.message : 'Gagal mengambil data stok gudang dari ERP.';
       res.status(500).json({ error: message });
     }
   });
 
-  // External ERP MySQL (Read-Only) master warehouse list (m1_warehouse + stock aggregates)
+  // External ERP master warehouse list
   app.get(
     '/api/erp/warehouses',
     requireAuth,
@@ -860,16 +877,18 @@ async function startServer() {
     async (req: AuthRequest, res: Response) => {
     try {
       const bypassCache = req.query.refresh === '1';
-      const data = await queryErpWarehousesMaster({ bypassCache });
+      const data = isAccurateProviderActive()
+        ? await queryAccurateWarehousesMaster({ bypassCache })
+        : await queryErpWarehousesMaster({ bypassCache });
       res.json(data);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Gagal mengambil daftar master gudang dari MySQL ERP.';
+        err instanceof Error ? err.message : 'Gagal mengambil daftar master gudang dari ERP.';
       res.status(500).json({ error: message });
     }
   });
 
-  // External ERP MySQL (Read-Only) Sales module (m5_si, m5_so, m5_do, m5_sr + m1_contact)
+  // External ERP Sales module
   app.get(
     '/api/erp/sales',
     requireAuth,
@@ -882,13 +901,16 @@ async function startServer() {
       const bypassCache = req.query.refresh === '1';
       const limit = Number(req.query.limit) || 35;
 
-      const data = await queryErpSalesData({
+      const salesParams = {
         search,
         dateFrom,
         dateTo,
         limit,
         bypassCache,
-      });
+      };
+      const data = isAccurateProviderActive()
+        ? await queryAccurateSalesData(salesParams)
+        : await queryErpSalesData(salesParams);
       res.json(data);
     } catch (err) {
       const message =
@@ -1014,22 +1036,25 @@ async function startServer() {
       const bypassCache = req.query.refresh === '1';
       const limit = Number(req.query.limit) || 35;
 
-      const data = await queryErpPurchasingData({
+      const purchParams = {
         search,
         dateFrom,
         dateTo,
         limit,
         bypassCache,
-      });
+      };
+      const data = isAccurateProviderActive()
+        ? await queryAccuratePurchasingData(purchParams)
+        : await queryErpPurchasingData(purchParams);
       res.json(data);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data purchasing (m4) dari MySQL ERP.';
+        err instanceof Error ? err.message : 'Gagal mengambil data purchasing dari ERP.';
       res.status(500).json({ error: message });
     }
   });
 
-  // External ERP MySQL (Read-Only) Finance module (m1_coa + m2_transaction_journal + m5_si Aging)
+  // External ERP Finance module
   app.get(
     '/api/erp/finance',
     requireAuth,
@@ -1041,21 +1066,24 @@ async function startServer() {
       const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : '';
       const bypassCache = req.query.refresh === '1';
 
-      const data = await queryErpFinanceData({
+      const finParams = {
         search,
         dateFrom,
         dateTo,
         bypassCache,
-      });
+      };
+      const data = isAccurateProviderActive()
+        ? await queryAccurateFinanceData(finParams)
+        : await queryErpFinanceData(finParams);
       res.json(data);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data keuangan (m2) dari MySQL ERP.';
+        err instanceof Error ? err.message : 'Gagal mengambil data keuangan dari ERP.';
       res.status(500).json({ error: message });
     }
   });
 
-  // External ERP MySQL (Read-Only) Fixed Assets module (m7_asset / m7_asset_v + m7_asset_depreciation)
+  // External ERP Fixed Assets module
   app.get(
     '/api/erp/assets',
     requireAuth,
@@ -1069,13 +1097,16 @@ async function startServer() {
       const bypassCache = req.query.refresh === '1';
       const limit = Number(req.query.limit) || 500;
 
-      const data = await queryErpAssetsData({
+      const assetParams = {
         search,
         category,
         includeDisposed,
         limit,
         bypassCache,
-      });
+      };
+      const data = isAccurateProviderActive()
+        ? await queryAccurateAssetsData(assetParams)
+        : await queryErpAssetsData(assetParams);
       res.json(data);
     } catch (err) {
       const message =
@@ -1256,6 +1287,7 @@ async function startServer() {
 
   app.post('/api/erp/refresh', requireAuth, (_req: AuthRequest, res: Response) => {
     invalidateErpStockCache();
+    invalidateAccurateCache();
     invalidateErpSalesBiCache();
     invalidateErpPurchasingBiCache();
     invalidateErpInventoryBiCache();
@@ -1361,8 +1393,11 @@ async function startServer() {
             : Promise.resolve(undefined);
 
         const erpStockContextPromise: Promise<ErpStockAiContext | undefined> = wantsErpStockContext
-          ? buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes).catch((erpErr) => {
-              console.warn('ERP MySQL live context fetch warning:', erpErr);
+          ? (isAccurateProviderActive()
+              ? buildAccurateAiContext(safeQuestion, safeHistory, allowedScopes)
+              : buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes)
+            ).catch((erpErr) => {
+              console.warn('ERP live context fetch warning:', erpErr);
               return undefined;
             })
           : Promise.resolve(undefined);
@@ -1524,8 +1559,11 @@ async function startServer() {
             : Promise.resolve(undefined);
 
         const erpStockContextPromise: Promise<ErpStockAiContext | undefined> = wantsErpStockContext
-          ? buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes).catch((erpErr) => {
-              console.warn('ERP MySQL live context fetch warning:', erpErr);
+          ? (isAccurateProviderActive()
+              ? buildAccurateAiContext(safeQuestion, safeHistory, allowedScopes)
+              : buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes)
+            ).catch((erpErr) => {
+              console.warn('ERP live context fetch warning:', erpErr);
               return undefined;
             })
           : Promise.resolve(undefined);

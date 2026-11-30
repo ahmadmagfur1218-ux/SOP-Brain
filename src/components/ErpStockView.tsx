@@ -104,7 +104,7 @@ interface ErpColumnMapping {
 interface ErpConnectionStatus {
   configured: boolean;
   connected: boolean;
-  mode?: 'bridge' | 'direct';
+  mode?: 'bridge' | 'direct' | 'accurate';
   stockMode?: 'myerpplus' | 'custom';
   salesSupported?: boolean;
   purchasingSupported?: boolean;
@@ -190,6 +190,24 @@ const DIRECT_ENV_LIST = [
   { key: 'ERP_MYSQL_STOCK_VIEW', desc: 'Nama SQL View atau tabel stok (default: vw_ai_stok_barang)' },
 ];
 
+const ACCURATE_ENV_LIST = [
+  { key: 'ERP_PROVIDER', desc: 'Isi "accurate" untuk mengaktifkan Accurate Online REST API' },
+  { key: 'ACCURATE_ACCESS_TOKEN', desc: 'Access Token OAuth atau API Token Accurate Online (Bearer)' },
+  { key: 'ACCURATE_DB_ID', desc: 'Opsional — ID database Accurate (otomatis deteksi via db-list.do bila kosong)' },
+  { key: 'ACCURATE_SIGNATURE_SECRET', desc: 'Opsional — isi bila memakai API Token (otomatis HMAC-SHA256 X-Api-Signature)' },
+  { key: 'ACCURATE_HOST', desc: 'Opsional — host cluster (misal https://zeus.accurate.id), otomatis dari open-db.do' },
+  { key: 'ACCURATE_SESSION_ID', desc: 'Opsional — X-Session-ID manual (otomatis diperoleh dari open-db.do bila kosong)' },
+];
+
+const ACCURATE_CURL_SAMPLE = `# Langkah 1: Buka database untuk mendapatkan host & X-Session-ID
+curl -X GET "https://account.accurate.id/api/open-db.do?id=YOUR_DB_ID" \\
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Langkah 2: Ambil data item menggunakan host & X-Session-ID dari Langkah 1
+curl -X GET "https://YOUR_DB_HOST.accurate.id/accurate/api/item/list.do?fields=id,no,name,quantity" \\
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \\
+  -H "X-Session-ID: YOUR_SESSION_ID"`;
+
 function escapeCsv(val: string | number): string {
   const s = String(val ?? '');
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -241,14 +259,14 @@ export function ErpStockView({
   onPinChart,
   onOpenDashboard,
 }: ErpStockViewProps) {
-  const { t, formatNumber } = useI18n();
+  const { t, tr, formatNumber } = useI18n();
   const [status, setStatus] = useState<ErpConnectionStatus | null>(null);
   const [stockData, setStockData] = useState<ErpStockQueryResult | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [loadingStock, setLoadingStock] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [setupMode, setSetupMode] = useState<'bridge' | 'direct'>('bridge');
+  const [setupMode, setSetupMode] = useState<'bridge' | 'direct' | 'accurate'>('bridge');
   const [internalModule, setInternalModule] = useState<ErpModuleTab>(
     activeModuleExternal || 'bi'
   );
@@ -270,8 +288,7 @@ export function ErpStockView({
   const [warehouseFilter, setWarehouseFilter] = useState('');
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [qtySort, setQtySort] = useState<'' | 'desc' | 'asc'>('');
-  const [tableFilter, setTableFilter] = useState('');
-  const [copiedKey, setCopiedKey] = useState<'bridge' | 'sql' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'bridge' | 'sql' | 'accurate' | null>(null);
   const [showIntransitDetail, setShowIntransitDetail] = useState(false);
   const [intransitItems, setIntransitItems] = useState<ErpStockItem[]>([]);
   const [loadingIntransit, setLoadingIntransit] = useState(false);
@@ -307,11 +324,23 @@ export function ErpStockView({
             cache: 'no-store',
             headers: { Authorization: `Bearer ${token}` },
           },
-          'Gagal memuat data stok gudang dari MySQL ERP.'
+          tr(
+            'Gagal memuat data stok gudang dari ERP.',
+            'Failed to load warehouse stock data from ERP.',
+            'ERPから倉庫在庫データを読み込めませんでした。'
+          )
         );
         setStockData(data);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data stok gudang.');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal memuat data stok gudang.',
+                'Failed to load warehouse stock data.',
+                '倉庫在庫データの読み込みに失敗しました。'
+              )
+        );
       } finally {
         setLoadingStock(false);
       }
@@ -343,7 +372,11 @@ export function ErpStockView({
             cache: 'no-store',
             headers: { Authorization: `Bearer ${token}` },
           },
-          'Gagal memeriksa koneksi MySQL ERP.'
+          tr(
+            'Gagal memeriksa koneksi ERP.',
+            'Failed to check ERP connection.',
+            'ERP接続の確認に失敗しました。'
+          )
         );
         setStatus(data);
         if (data.connected && canViewStock) {
@@ -360,7 +393,15 @@ export function ErpStockView({
           setStockData(null);
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Gagal memeriksa koneksi MySQL ERP.');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal memeriksa koneksi ERP.',
+                'Failed to check ERP connection.',
+                'ERP接続の確認に失敗しました。'
+              )
+        );
       } finally {
         setLoadingStatus(false);
       }
@@ -532,7 +573,7 @@ export function ErpStockView({
     }
   };
 
-  const handleCopyText = async (key: 'bridge' | 'sql', content: string) => {
+  const handleCopyText = async (key: 'bridge' | 'sql' | 'accurate', content: string) => {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedKey(key);
@@ -560,12 +601,22 @@ export function ErpStockView({
             cache: 'no-store',
             headers: { Authorization: `Bearer ${token}` },
           },
-          'Gagal memuat rincian Gudang Intransit.'
+          tr(
+            'Gagal memuat rincian Gudang Intransit.',
+            'Failed to load In-Transit warehouse details.',
+            '輸送中倉庫の詳細を読み込めませんでした。'
+          )
         );
         setIntransitItems(res.items || []);
       } catch (err) {
         setIntransitError(
-          err instanceof Error ? err.message : 'Gagal memuat rincian Gudang Intransit.'
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal memuat rincian Gudang Intransit.',
+                'Failed to load In-Transit warehouse details.',
+                '輸送中倉庫の詳細を読み込めませんでした。'
+              )
         );
       } finally {
         setLoadingIntransit(false);
@@ -738,11 +789,16 @@ export function ErpStockView({
               <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--success)]">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
-                  {status.mode === 'bridge' ? t('erp.connectedBridge') : t('erp.connectedDirect')}
+                  {status.mode === 'accurate'
+                    ? tr(
+                        'Terhubung (Accurate Online API)',
+                        'Connected (Accurate Online API)',
+                        '接続済み (Accurate Online API)'
+                      )
+                    : status.mode === 'bridge'
+                      ? t('erp.connectedBridge')
+                      : t('erp.connectedDirect')}
                 </span>
-              </span>
-              <span className="font-mono">
-                DB: <strong className="text-[var(--text)]">{status.database}</strong> ({status.hostPreview})
               </span>
               {typeof status.latencyMs === 'number' && (
                 <span className="font-mono tabular-nums">{formatNumber(status.latencyMs)} ms</span>
@@ -835,14 +891,25 @@ export function ErpStockView({
             loadingStock ? (
               <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-[var(--text-muted)]">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
-                <span>Memuat data stok gudang dari ERP...</span>
+                <span>
+                  {tr(
+                    'Memuat data stok gudang dari ERP...',
+                    'Loading warehouse stock data from ERP...',
+                    'ERPから倉庫在庫データを読み込み中...'
+                  )}
+                </span>
               </div>
             ) : !canViewStock || isAccessDeniedError(errorMsg) ? (
               <AccessDeniedView compact menuLabel={t('menu.erpStock')} />
             ) : (
               <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-6 text-center space-y-3">
                 <p className="text-xs text-[var(--text-muted)]">
-                  {errorMsg || 'Data stok gudang belum dapat dimuat.'}
+                  {errorMsg ||
+                    tr(
+                      'Data stok gudang belum dapat dimuat.',
+                      'Warehouse stock data could not be loaded.',
+                      '倉庫在庫データを読み込めませんでした。'
+                    )}
                 </p>
                 <button
                   type="button"
@@ -850,18 +917,22 @@ export function ErpStockView({
                   className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Coba Muat Ulang</span>
+                  <span>{tr('Coba Muat Ulang', 'Retry Loading', '再読み込み')}</span>
                 </button>
               </div>
             )
           ) : (
             <>
-              {/* Stock Mode Switcher: Daftar Stok | Mode Peta Gudang | Pengaturan Gudang */}
+              {/* Stock Mode Switcher */}
               <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                 <div
                   className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-lg"
                   role="tablist"
-                  aria-label="Mode Tampilan Stok Gudang"
+                  aria-label={tr(
+                    'Mode Tampilan Stok Gudang',
+                    'Warehouse Stock View Mode',
+                    '倉庫在庫表示モード'
+                  )}
                 >
                   <button
                     type="button"
@@ -875,7 +946,7 @@ export function ErpStockView({
                     }`}
                   >
                     <Table2 className="w-3.5 h-3.5" />
-                    <span>Daftar Stok</span>
+                    <span>{tr('Daftar Stok', 'Stock List', '在庫一覧')}</span>
                   </button>
                   <button
                     type="button"
@@ -889,7 +960,7 @@ export function ErpStockView({
                     }`}
                   >
                     <MapPin className="w-3.5 h-3.5" />
-                    <span>Mode Peta Gudang</span>
+                    <span>{tr('Mode Peta Gudang', 'Warehouse Map', '倉庫マップ')}</span>
                   </button>
                   <button
                     type="button"
@@ -903,16 +974,28 @@ export function ErpStockView({
                     }`}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Pengaturan Gudang</span>
+                    <span>{tr('Pengaturan Gudang', 'Warehouse Settings', '倉庫設定')}</span>
                   </button>
                 </div>
 
                 <p className="text-[11px] text-[var(--text-muted)]">
                   {stockViewMode === 'table'
-                    ? 'Tampilan tabel stok aktif per kategori & gudang (read-only ERP).'
+                    ? tr(
+                        'Tampilan daftar stok aktif per kategori & gudang (read-only ERP).',
+                        'Active stock view by category & warehouse (read-only ERP).',
+                        'カテゴリ・倉庫別の有効在庫一覧（ERP読み取り専用）。'
+                      )
                     : stockViewMode === 'map'
-                      ? 'Visualisasi denah rak & okupansi kapasitas seluruh gudang ERP yang diaktifkan.'
-                      : 'Kelola visibilitas seluruh gudang ERP, struktur area/rak, kapasitas maks, dan threshold warna.'}
+                      ? tr(
+                          'Visualisasi denah rak & okupansi kapasitas seluruh gudang ERP yang diaktifkan.',
+                          'Rack layout visualization & capacity occupancy across active ERP warehouses.',
+                          '有効な全ERP倉庫のラック配置と収容率を可視化します。'
+                        )
+                      : tr(
+                          'Kelola visibilitas seluruh gudang ERP, struktur area/rak, kapasitas maks, dan threshold warna.',
+                          'Manage warehouse visibility, rack/area structure, max capacity, and color thresholds.',
+                          '倉庫の表示設定、エリア・ラック構成、最大収容量、色分けしきい値を管理します。'
+                        )}
                 </p>
               </div>
 
@@ -1130,13 +1213,33 @@ export function ErpStockView({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {[
-                    'Ringkas stok barang aktif per kategori (RM, WIP, FG) di gudang saat ini',
+                    tr(
+                      'Ringkas stok barang aktif per kategori (RM, WIP, FG) di gudang saat ini',
+                      'Summarize active inventory stock by category (RM, WIP, FG) across warehouses',
+                      '現在の倉庫別・カテゴリ別（RM・WIP・FG）の有効在庫を要約してください'
+                    ),
                     selectedCategory
-                      ? `Tampilkan daftar stok aktif kategori ${selectedCategory} yang menipis atau kosong`
-                      : 'Daftar barang aktif yang stoknya kosong atau menipis di gudang',
+                      ? tr(
+                          `Tampilkan daftar stok aktif kategori ${selectedCategory} yang menipis atau kosong`,
+                          `List low or out-of-stock active items in category ${selectedCategory}`,
+                          `カテゴリ「${selectedCategory}」の在庫僅少・欠品アイテム一覧を表示してください`
+                        )
+                      : tr(
+                          'Daftar barang aktif yang stoknya kosong atau menipis di gudang',
+                          'List active warehouse items that are low or out of stock',
+                          '倉庫で在庫切れまたは在庫僅少の有効アイテム一覧を表示してください'
+                        ),
                     selectedCategory
-                      ? `Ringkas total stok kategori ${selectedCategory} per gudang saat ini`
-                      : 'Ringkas total stok barang aktif per gudang dari ERP saat ini',
+                      ? tr(
+                          `Ringkas total stok kategori ${selectedCategory} per gudang saat ini`,
+                          `Summarize current stock of category ${selectedCategory} per warehouse`,
+                          `カテゴリ「${selectedCategory}」の倉庫別在庫合計を要約してください`
+                        )
+                      : tr(
+                          'Ringkas total stok barang aktif per gudang dari ERP saat ini',
+                          'Summarize current active inventory stock by warehouse from ERP',
+                          'ERPの倉庫別有効在庫合計を要約してください'
+                        ),
                   ].map((prompt) => (
                     <button
                       key={prompt}
@@ -1244,12 +1347,16 @@ export function ErpStockView({
                         )}
                         {warehouseFilter && (
                           <span className="inline-flex items-center gap-1">
-                            · Gudang:{' '}
+                            · {t('erp.colWarehouse')}:{' '}
                             <strong className="text-[var(--text)]">{warehouseFilter}</strong>
                             <button
                               type="button"
                               onClick={() => handleWarehouseChange('')}
-                              aria-label="Hapus filter gudang"
+                              aria-label={tr(
+                                'Hapus filter gudang',
+                                'Clear warehouse filter',
+                                '倉庫フィルタを解除'
+                              )}
                               className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                             >
                               <X className="w-3 h-3" />
@@ -1565,59 +1672,24 @@ export function ErpStockView({
               <p className="font-semibold">
                 {status?.configured
                   ? t('erp.notConnected', {
-                      mode: status.mode === 'bridge' ? 'HTTP Bridge' : 'MySQL TCP',
+                      mode:
+                        status.mode === 'accurate'
+                          ? 'Accurate Online API'
+                          : status.mode === 'bridge'
+                            ? 'HTTP Bridge'
+                            : 'Direct ERP',
                       host: status.hostPreview,
                     })
                   : t('erp.notConfigured')}
               </p>
               <p className="leading-relaxed text-[var(--text-muted)]">
                 {status?.error ||
-                  'Demi keamanan, kredensial database tidak dimasukkan lewat browser. Gunakan jalur gratis HTTP Bridge (.\\ngrok http 3099) di bawah ini agar port 3306 MySQL tetap tertutup rapat di PC lokal Anda.'}
+                  tr(
+                    'Demi keamanan, kredensial ERP tidak dimasukkan lewat browser. Konfigurasikan koneksi melalui environment variable di server.',
+                    'For security, ERP credentials are never entered in the browser. Configure the connection via server environment variables.',
+                    'セキュリティのため、ERP認証情報はブラウザから入力しません。サーバー環境変数で接続を設定してください。'
+                  )}
               </p>
-              {status?.availableTables && status.availableTables.length > 0 && (
-                <div className="pt-2 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold">
-                      DB <code>{status.database}</code> ({formatNumber(status.availableTables.length)}):
-                    </p>
-                    {status.availableTables.length > 15 && (
-                      <input
-                        type="text"
-                        value={tableFilter}
-                        onChange={(e) => setTableFilter(e.target.value)}
-                        placeholder={t('common.search')}
-                        className="px-2.5 py-1 text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] w-64 max-w-full"
-                      />
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 font-mono text-[11px] max-h-48 overflow-y-auto pr-1">
-                    {status.availableTables
-                      .filter((tbl) =>
-                        !tableFilter.trim()
-                          ? true
-                          : tbl.toLowerCase().includes(tableFilter.trim().toLowerCase())
-                      )
-                      .map((tbl) => {
-                        const isLikelyStock =
-                          /(stok|stock|gudang|barang|item|warehouse|inv|loc|mutasi|persediaan)/i.test(
-                            tbl
-                          );
-                        return (
-                          <code
-                            key={tbl}
-                            className={`px-2 py-0.5 rounded border ${
-                              isLikelyStock
-                                ? 'bg-[var(--success)]/12 border-[var(--success)]/40 text-[var(--success)] font-semibold'
-                                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)]'
-                            }`}
-                          >
-                            {tbl}
-                          </code>
-                        );
-                      })}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
@@ -1645,9 +1717,87 @@ export function ErpStockView({
             >
               {t('erp.setupModeDirect')}
             </button>
+            <button
+              type="button"
+              onClick={() => setSetupMode('accurate')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                setupMode === 'accurate'
+                  ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              Accurate Online API
+            </button>
           </div>
 
-          {setupMode === 'bridge' ? (
+          {setupMode === 'accurate' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-[var(--accent-text)]" />
+                    <h2 className="font-display text-sm font-semibold text-[var(--text)]">
+                      {tr(
+                        '1. Alur Otomatis Accurate Online (open-db.do & X-Session-ID)',
+                        '1. Automatic Accurate Online Flow (open-db.do & X-Session-ID)',
+                        '1. Accurate Online 自動接続フロー (open-db.do & X-Session-ID)'
+                      )}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText('accurate', ACCURATE_CURL_SAMPLE)}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'accurate' ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--success)]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedKey === 'accurate' ? t('common.copied') : t('common.copy')}</span>
+                  </button>
+                </div>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  {tr(
+                    'Server otomatis membuka sesi via account.accurate.id, menjaga X-Session-ID (atau menandatangani X-Api-Signature HMAC-SHA256 bila memakai API Token), lalu menarik data Stok, Sales, Purchasing, Finance, dan Aset Tetap secara read-only.',
+                    'The server automatically opens a session via account.accurate.id, maintains X-Session-ID (or signs HMAC-SHA256 X-Api-Signature for API Tokens), and reads Inventory, Sales, Purchasing, Finance, and Fixed Assets in read-only mode.',
+                    'サーバーは account.accurate.id 経由でセッションを自動確立し、X-Session-ID（またはAPIトークンのHMAC-SHA256署名）を管理しながら、在庫・販売・購買・財務・固定資産を読み取り専用で取得します。'
+                  )}
+                </p>
+                <pre className="p-3.5 rounded-lg bg-[#131316] text-[#F4F4F5] border border-[var(--border)] text-[11px] font-mono overflow-x-auto leading-relaxed">
+                  {ACCURATE_CURL_SAMPLE}
+                </pre>
+              </div>
+
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Package className="w-4 h-4 text-[var(--accent-text)]" />
+                  <h2 className="font-display text-sm font-semibold text-[var(--text)]">
+                    {tr(
+                      '2. Konfigurasi Secrets di Server',
+                      '2. Server Environment Secrets',
+                      '2. サーバー環境変数の設定'
+                    )}
+                  </h2>
+                </div>
+                <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-lg">
+                  {ACCURATE_ENV_LIST.map((item) => (
+                    <div
+                      key={item.key}
+                      className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                    >
+                      <code className="text-[11px] font-mono font-semibold text-[var(--text)]">
+                        {item.key}
+                      </code>
+                      <span className="text-[11px] text-[var(--text-muted)] sm:text-right">
+                        {item.desc}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : setupMode === 'bridge' ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Step 1: Download/Run Local Bridge */}
               <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-3">

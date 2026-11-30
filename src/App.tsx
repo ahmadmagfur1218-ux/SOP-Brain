@@ -220,7 +220,7 @@ function getUserInitials(name: string): string {
 
 function SopBrainApp() {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
   const appDark = theme === 'dark';
   const [authLoading, setAuthLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
@@ -336,11 +336,23 @@ function SopBrainApp() {
     setPwError(null);
     setPwSuccess(null);
     if (pwNext.length < 6) {
-      setPwError('Kata sandi baru minimal 6 karakter.');
+      setPwError(
+        tr(
+          'Kata sandi baru minimal 6 karakter.',
+          'New password must be at least 6 characters.',
+          '新しいパスワードは6文字以上で入力してください。'
+        )
+      );
       return;
     }
     if (pwNext !== pwConfirm) {
-      setPwError('Konfirmasi kata sandi baru tidak cocok.');
+      setPwError(
+        tr(
+          'Konfirmasi kata sandi baru tidak cocok.',
+          'New password confirmation does not match.',
+          '確認用の新しいパスワードが一致しません。'
+        )
+      );
       return;
     }
     setPwSaving(true);
@@ -349,7 +361,13 @@ function SopBrainApp() {
       setPwCurrent('');
       setPwNext('');
       setPwConfirm('');
-      setPwSuccess('Kata sandi Anda berhasil diperbarui.');
+      setPwSuccess(
+        tr(
+          'Kata sandi Anda berhasil diperbarui.',
+          'Your password has been updated.',
+          'パスワードを更新しました。'
+        )
+      );
     } catch (err) {
       const formatted = formatAuthError(err);
       setPwError(formatted.message);
@@ -462,7 +480,14 @@ function SopBrainApp() {
         }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal memuat data workspace.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tr(
+              'Gagal memuat data workspace.',
+              'Failed to load workspace data.',
+              'ワークスペースデータの読み込みに失敗しました。'
+            );
       setSeedError(msg);
     } finally {
       setDataLoading(false);
@@ -1566,7 +1591,7 @@ function SopBrainApp() {
                         className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] rounded-lg transition-colors cursor-pointer"
                       >
                         <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        <span>Ganti Kata Sandi</span>
+                        <span>{tr('Ganti Kata Sandi', 'Change Password', 'パスワード変更')}</span>
                       </button>
                     )}
                     <button
@@ -2019,21 +2044,21 @@ function SopBrainApp() {
           className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Ganti Kata Sandi"
+          aria-label={tr('Ganti Kata Sandi', 'Change Password', 'パスワード変更')}
         >
           <div className="w-full max-w-sm rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--modal-shadow)] overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[var(--accent-text)]" />
                 <h2 className="font-display text-sm font-semibold text-[var(--text)]">
-                  Ganti Kata Sandi
+                  {tr('Ganti Kata Sandi', 'Change Password', 'パスワード変更')}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setPwModalOpen(false)}
                 className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-2)] cursor-pointer"
-                aria-label="Tutup dialog"
+                aria-label={t('common.close')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2051,7 +2076,7 @@ function SopBrainApp() {
               )}
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-[var(--text-muted)]">
-                  Kata Sandi Saat Ini
+                  {tr('Kata Sandi Saat Ini', 'Current Password', '現在のパスワード')}
                 </label>
                 <input
                   type="password"
@@ -2063,7 +2088,11 @@ function SopBrainApp() {
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-[var(--text-muted)]">
-                  Kata Sandi Baru (min. 6 karakter)
+                  {tr(
+                    'Kata Sandi Baru (min. 6 karakter)',
+                    'New Password (min. 6 characters)',
+                    '新しいパスワード（6文字以上）'
+                  )}
                 </label>
                 <input
                   type="password"
@@ -2076,7 +2105,7 @@ function SopBrainApp() {
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-[var(--text-muted)]">
-                  Ulangi Kata Sandi Baru
+                  {tr('Ulangi Kata Sandi Baru', 'Confirm New Password', '新しいパスワード（確認）')}
                 </label>
                 <input
                   type="password"
@@ -2093,7 +2122,7 @@ function SopBrainApp() {
                   onClick={() => setPwModalOpen(false)}
                   className="px-3 py-1.5 text-xs font-medium rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)] cursor-pointer"
                 >
-                  Tutup
+                  {t('common.close')}
                 </button>
                 <button
                   type="submit"
@@ -2101,7 +2130,7 @@ function SopBrainApp() {
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
                 >
                   {pwSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Simpan Kata Sandi</span>
+                  <span>{tr('Simpan Kata Sandi', 'Save Password', 'パスワードを保存')}</span>
                 </button>
               </div>
             </form>

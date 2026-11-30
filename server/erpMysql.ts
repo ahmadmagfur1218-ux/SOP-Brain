@@ -61,7 +61,7 @@ export interface ErpColumnMapping {
 export interface ErpConnectionStatus {
   configured: boolean;
   connected: boolean;
-  mode?: 'bridge' | 'direct';
+  mode?: 'bridge' | 'direct' | 'accurate';
   stockMode?: 'myerpplus' | 'custom';
   salesSupported?: boolean;
   financeSupported?: boolean;

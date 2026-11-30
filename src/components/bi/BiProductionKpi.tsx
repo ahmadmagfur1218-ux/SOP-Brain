@@ -9,6 +9,7 @@ import {
   type GroupedMetricDef,
   type HorizontalBarDatum,
 } from './BiFinanceChartPrimitives';
+import { useI18n } from '../../lib/i18n';
 import {
   downloadCsvFile,
   formatCompactIdr,
@@ -96,6 +97,7 @@ export const BiProductionKpi: React.FC<BiProductionKpiProps> = ({
   idToken,
   onDownloadBridge,
 }) => {
+  const { tr } = useI18n();
   const {
     selectedYear,
     setSelectedYear,
@@ -282,58 +284,43 @@ export const BiProductionKpi: React.FC<BiProductionKpiProps> = ({
     );
   };
 
-  // Transparent m6_* schema discovery panel
+  // Production availability status panel (without exposing internal DB table names)
   const renderSchemaDiscoveryPanel = (compact?: boolean) => {
     if (!data) return null;
     return (
-      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+      <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-5 space-y-3">
         <div className="flex items-start gap-3">
           <Database className="w-5 h-5 text-[var(--accent)] shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h4 className="font-display text-sm font-bold text-[var(--text)]">
               {compact
-                ? 'Status Data Work Order & Relasi Sales Order'
-                : 'Belum Ada Transaksi Produksi pada Periode Terpilih'}
+                ? tr(
+                    'Status Data Work Order & Relasi Sales Order',
+                    'Work Order & Sales Order Link Status',
+                    '製造指図（WO）と受注（SO）の連携状況'
+                  )
+                : tr(
+                    'Belum Ada Transaksi Produksi pada Periode Terpilih',
+                    'No Production Transactions in the Selected Period',
+                    '選択期間に生産トランザクションがありません'
+                  )}
             </h4>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              Sistem membaca langsung data Work Order dan Sales Order ERP secara real-time tanpa angka simulasi.{' '}
-              {WO_SO_LINK_LABELS[data.diagnostics?.woSoLinkMethod || 'no_wo_table'] ||
-                WO_SO_LINK_LABELS.no_wo_table}.
+              {tr(
+                'Sistem membaca langsung data Work Order dan Sales Order ERP secara real-time tanpa angka simulasi.',
+                'The system reads ERP Work Order and Sales Order records directly in real time without simulated figures.',
+                'システムはシミュレーション値を使わず、ERPの製造指図と受注データをリアルタイムで直接読み取ります。'
+              )}{' '}
               {!compact && data.diagnostics.hasGlProductionCosts
-                ? ' Data perbandingan biaya produksi aktual dari Buku Besar (GL) tetap tersedia pada KPI 05.'
+                ? tr(
+                    'Data perbandingan biaya produksi aktual dari Buku Besar (GL) tetap tersedia pada KPI 05.',
+                    'Actual General Ledger (GL) production cost comparisons remain available under KPI 05.',
+                    '総勘定元帳（GL）の実際の製造原価比較はKPI 05で引き続き確認できます。'
+                  )
                 : ''}
             </p>
           </div>
         </div>
-
-        {data.discoveredTables.length > 0 && (
-          <div className="overflow-x-auto border border-[var(--border)] rounded-lg">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="bg-[var(--bg)] text-[var(--text-muted)] border-b border-[var(--border)]">
-                  <th className="text-left px-3.5 py-2 font-semibold">Sumber Data Produksi</th>
-                  <th className="text-left px-3 py-2 font-semibold">Kategori</th>
-                  <th className="text-left px-3 py-2 font-semibold">Periode</th>
-                  <th className="text-right px-3.5 py-2 font-semibold">Total Dokumen</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border)]">
-                {data.discoveredTables.map((t) => (
-                  <tr key={t.tableName}>
-                    <td className="px-3.5 py-2 font-mono text-[var(--text)]">{t.tableName}</td>
-                    <td className="px-3 py-2 text-[var(--text-muted)]">{t.role}</td>
-                    <td className="px-3 py-2 font-mono text-[var(--text-muted)]">
-                      {t.dateColumn || '—'}
-                    </td>
-                    <td className="px-3.5 py-2 text-right font-mono tabular-nums text-[var(--text)]">
-                      {formatNumberPlain(t.rowCount)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     );
   };
