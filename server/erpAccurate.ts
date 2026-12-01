@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { AllowedAiDataScopes } from '../src/config/menuRegistry.ts';
 import {
+  buildFallbackSalesmanKpi,
   isIntransitWarehouseName,
   type ErpAssetCategorySummary,
   type ErpAssetItem,
@@ -998,28 +999,37 @@ export async function queryAccurateSalesData(params: {
     }
 
     const unpaidInvoices = invoices.filter((i) => !i.isPaid);
+    const accurateKpi = {
+      invoiceCount: invoices.length,
+      totalRevenue,
+      totalPaid,
+      totalReceivable,
+      unpaidInvoiceCount: unpaidInvoices.length,
+      overdueInvoiceCount,
+      overdueAmount,
+      soCount: salesOrders.length,
+      soTotalValue: salesOrders.reduce((s, o) => s + o.total, 0),
+      soOutstandingCount: salesOrders.filter((o) => !o.isClosed).length,
+      doCount: 0,
+      returnCount: 0,
+      returnTotalValue: 0,
+    };
+    const salesmanAgg = buildFallbackSalesmanKpi({
+      kpi: accurateKpi,
+      invoices,
+      unpaidInvoices,
+    });
     baseResult = {
       period: { dateFrom, dateTo },
-      kpi: {
-        invoiceCount: invoices.length,
-        totalRevenue,
-        totalPaid,
-        totalReceivable,
-        unpaidInvoiceCount: unpaidInvoices.length,
-        overdueInvoiceCount,
-        overdueAmount,
-        soCount: salesOrders.length,
-        soTotalValue: salesOrders.reduce((s, o) => s + o.total, 0),
-        soOutstandingCount: salesOrders.filter((o) => !o.isClosed).length,
-        doCount: 0,
-        returnCount: 0,
-        returnTotalValue: 0,
-      },
+      kpi: accurateKpi,
       monthlyRevenue: Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month)),
       topCustomers: Array.from(custMap.values())
         .sort((a, b) => b.totalRevenue - a.totalRevenue)
         .slice(0, 15),
       topItems: [],
+      salesmanKpi: salesmanAgg.salesmanKpi,
+      salesmanMonthly: salesmanAgg.salesmanMonthly,
+      salesmanKpiSource: 'database',
       invoices,
       unpaidInvoices,
       salesOrders,
@@ -1037,7 +1047,8 @@ export async function queryAccurateSalesData(params: {
       ? list.filter(
           (i) =>
             i.docNo.toLowerCase().includes(searchLower) ||
-            i.customerName.toLowerCase().includes(searchLower)
+            i.customerName.toLowerCase().includes(searchLower) ||
+            (i.salesmanName || '').toLowerCase().includes(searchLower)
         )
       : list;
 

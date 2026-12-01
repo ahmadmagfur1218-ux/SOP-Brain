@@ -20,6 +20,7 @@ import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
 import { AccessDeniedView } from './AccessDeniedView';
 import { ErpPeriodFilterBar } from './ErpPeriodFilterBar';
+import { ErpSalesmanKpiView } from './ErpSalesmanKpiView';
 import {
   buildStandardStatusChips,
   ErpStatusBadge,
@@ -131,6 +132,38 @@ export interface ErpSalesReturnRow {
   statusLabel: string;
 }
 
+export interface ErpSalesmanKpiRow {
+  salesmanId: number;
+  salesmanCode: string;
+  salesmanName: string;
+  isUnassigned: boolean;
+  invoiceCount: number;
+  customerCount: number;
+  totalRevenue: number;
+  totalPaid: number;
+  periodReceivable: number;
+  avgInvoiceValue: number;
+  revenueSharePct: number;
+  collectionRatePct: number;
+  unpaidInvoiceCount: number;
+  totalReceivable: number;
+  overdueInvoiceCount: number;
+  overdueAmount: number;
+  soCount?: number;
+  soTotalValue?: number;
+  returnCount?: number;
+  returnTotalValue?: number;
+}
+
+export interface ErpSalesmanMonthlyRow {
+  month: string;
+  salesmanId: number;
+  salesmanName: string;
+  invoiceCount: number;
+  revenue: number;
+  paid: number;
+}
+
 export interface ErpSalesQueryResult {
   period: {
     dateFrom: string;
@@ -140,6 +173,9 @@ export interface ErpSalesQueryResult {
   monthlyRevenue: ErpSalesMonthlyRow[];
   topCustomers: ErpSalesTopCustomer[];
   topItems: ErpSalesTopItem[];
+  salesmanKpi?: ErpSalesmanKpiRow[];
+  salesmanMonthly?: ErpSalesmanMonthlyRow[];
+  salesmanKpiSource?: 'database' | 'sample';
   invoices: ErpSalesInvoiceRow[];
   unpaidInvoices: ErpSalesInvoiceRow[];
   salesOrders: ErpSalesOrderRow[];
@@ -148,7 +184,7 @@ export interface ErpSalesQueryResult {
   fetchedAt: string;
 }
 
-type SalesSubTab = 'overview' | 'invoices' | 'unpaid' | 'so' | 'do' | 'returns';
+type SalesSubTab = 'overview' | 'salesman' | 'invoices' | 'unpaid' | 'so' | 'do' | 'returns';
 
 interface ErpSalesPanelProps {
   idToken: string;
@@ -651,6 +687,11 @@ export function ErpSalesPanel({
               '売上上位10社の顧客と売れ筋商品を教えてください'
             ),
             tr(
+              'Bandingkan KPI omzet, collection rate, dan piutang overdue per salesman',
+              'Compare revenue KPI, collection rate, and overdue AR per salesperson',
+              '営業担当別の売上KPI・回収率・期限超過売掛金を比較してください'
+            ),
+            tr(
               'Cek daftar Sales Order yang belum dikirim (DO)',
               'List pending Sales Orders awaiting delivery (DO)',
               '未出荷（DO未発行）の受注一覧を確認してください'
@@ -703,10 +744,16 @@ export function ErpSalesPanel({
       />
 
       {/* Sales Sub-Tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)] dark:border-slate-800 pb-2">
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar border-b border-[var(--border)] dark:border-slate-800 pb-2">
         {(
           [
             { id: 'overview', label: t('erpPanels.sales.tabOverview') },
+            {
+              id: 'salesman',
+              label: `${tr('Salesman KPI', 'Salesman KPI', '営業担当KPI')} (${formatNumber(
+                (data.salesmanKpi || []).length
+              )})`,
+            },
             { id: 'invoices', label: t('erpPanels.sales.tabInvoices', { count: data.invoices.length }) },
             {
               id: 'unpaid',
@@ -721,7 +768,7 @@ export function ErpSalesPanel({
             key={tab.id}
             type="button"
             onClick={() => setSubTab(tab.id)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === tab.id
                 ? 'bg-[var(--accent-soft)] dark:bg-[var(--accent-soft)] text-[var(--accent-text)] dark:text-[var(--accent)] font-semibold'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--surface-2)] dark:hover:bg-slate-900'
@@ -885,6 +932,27 @@ export function ErpSalesPanel({
         </div>
       )}
 
+      {subTab === 'salesman' && (
+        <ErpSalesmanKpiView
+          rows={data.salesmanKpi || []}
+          monthlyRows={data.salesmanMonthly || []}
+          source={data.salesmanKpiSource || 'database'}
+          companyKpi={data.kpi}
+          period={data.period}
+          fetchedAt={data.fetchedAt}
+          onFilterSalesmanInvoices={(salesmanName) => {
+            const safeFrom = dateFrom && dateFrom >= ACTIVE_CUTOFF_DATE ? dateFrom : ACTIVE_CUTOFF_DATE;
+            setSearchInput(salesmanName);
+            setAppliedSearch(salesmanName);
+            setSubTab('invoices');
+            setInvoicesPage(1);
+            void fetchSales({ q: salesmanName, dateFrom: safeFrom, dateTo });
+          }}
+          onAskAiQuestion={onAskAiQuestion}
+          onDownloadBridge={onDownloadBridge}
+        />
+      )}
+
       {(subTab === 'invoices' || subTab === 'unpaid') && (
         <div className="space-y-3">
           <ErpStatusFilterBar
@@ -906,6 +974,7 @@ export function ErpSalesPanel({
                     <th className="px-4 py-2.5 font-semibold">{tr('Tanggal', 'Date', '日付')}</th>
                     <th className="px-4 py-2.5 font-semibold">{tr('Jatuh Tempo', 'Due Date', '支払期日')}</th>
                     <th className="px-4 py-2.5 font-semibold">{tr('Customer', 'Customer', '顧客')}</th>
+                    <th className="px-4 py-2.5 font-semibold">{tr('Salesman', 'Salesperson', '営業担当')}</th>
                     <th className="px-4 py-2.5 font-semibold text-right">{tr('Total', 'Total', '合計')}</th>
                     <th className="px-4 py-2.5 font-semibold text-right">
                       {tr('Sisa Piutang', 'Balance Due', '残高')}
@@ -916,7 +985,7 @@ export function ErpSalesPanel({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {displayedInvoices.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                         {tr(
                           'Tidak ada faktur penjualan pada filter status ini.',
                           'No sales invoices match the current status filter.',
@@ -949,6 +1018,11 @@ export function ErpSalesPanel({
                           {inv.isOverdue ? ` (${tr('Jatuh Tempo', 'Overdue', '期限超過')})` : ''}
                         </td>
                         <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{inv.customerName}</td>
+                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {inv.salesmanName && inv.salesmanName !== '-' ? inv.salesmanName : (
+                            <span className="italic text-slate-400 dark:text-slate-500">-</span>
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {fmtIdr(inv.total)}
                         </td>

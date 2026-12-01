@@ -680,6 +680,184 @@ async function queryMyErpPlusSales(conn, opts, caps) {
     } catch {}
   }
 
+  // ── Salesman KPI full SQL aggregation (period + cumulative AR/overdue + monthly + optional SO/SR) ──
+  const UNASSIGNED_SALESMAN = 'Tanpa Salesman';
+  const slsCodeExpr = caps.hasContact
+    ? "COALESCE(NULLIF(TRIM(sls.kkode), ''), CASE WHEN COALESCE(si.sibagianpenjualan, 0) > 0 THEN CAST(si.sibagianpenjualan AS CHAR) ELSE '-' END)"
+    : "CASE WHEN COALESCE(si.sibagianpenjualan, 0) > 0 THEN CAST(si.sibagianpenjualan AS CHAR) ELSE '-' END";
+  const slsNameFullExpr = caps.hasContact
+    ? "COALESCE(NULLIF(TRIM(sls.knama), ''), '" + UNASSIGNED_SALESMAN + "')"
+    : "CASE WHEN COALESCE(si.sibagianpenjualan, 0) > 0 THEN CONCAT('Sales #', si.sibagianpenjualan) ELSE '" + UNASSIGNED_SALESMAN + "' END";
+
+  let salesmanPeriodRows = [];
+  let salesmanArRows = [];
+  let salesmanMonthlyRaw = [];
+  try {
+    const [pRows] = await conn.query(
+      'SELECT COALESCE(si.sibagianpenjualan, 0) AS salesmanId, ' + slsCodeExpr + ' AS salesmanCode, ' + slsNameFullExpr + ' AS salesmanName, ' +
+      'COUNT(*) AS invoiceCount, COUNT(DISTINCT si.sicustomer) AS customerCount, ' +
+      'COALESCE(SUM(si.sitotaltransaksi), 0) AS totalRevenue, ' +
+      'COALESCE(SUM(COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0)), 0) AS totalPaid, ' +
+      'COALESCE(SUM(CASE WHEN COALESCE(si.sistatuslunas, 0) = 0 THEN GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) ELSE 0 END), 0) AS periodReceivable ' +
+      'FROM m5_si si ' + contactJoin + ' ' + siWhereSql + ' GROUP BY salesmanId, salesmanCode, salesmanName',
+      siBinds
+    );
+    salesmanPeriodRows = pRows;
+
+    const [aRows] = await conn.query(
+      'SELECT COALESCE(si.sibagianpenjualan, 0) AS salesmanId, ' + slsCodeExpr + ' AS salesmanCode, ' + slsNameFullExpr + ' AS salesmanName, ' +
+      'COUNT(*) AS unpaidInvoiceCount, ' +
+      'COALESCE(SUM(GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0))), 0) AS totalReceivable, ' +
+      'SUM(CASE WHEN si.sitgljatuhtempo IS NOT NULL AND si.sitgljatuhtempo < CURDATE() THEN 1 ELSE 0 END) AS overdueInvoiceCount, ' +
+      'COALESCE(SUM(CASE WHEN si.sitgljatuhtempo IS NOT NULL AND si.sitgljatuhtempo < CURDATE() THEN GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) ELSE 0 END), 0) AS overdueAmount ' +
+      'FROM m5_si si ' + contactJoin + ' ' + arWhereSql + ' GROUP BY salesmanId, salesmanCode, salesmanName',
+      arBinds
+    );
+    salesmanArRows = aRows;
+
+    const [mRows] = await conn.query(
+      "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS month, COALESCE(si.sibagianpenjualan, 0) AS salesmanId, " + slsNameFullExpr + ' AS salesmanName, ' +
+      'COUNT(*) AS invoiceCount, COALESCE(SUM(si.sitotaltransaksi), 0) AS revenue, ' +
+      'COALESCE(SUM(COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0)), 0) AS paid ' +
+      'FROM m5_si si ' + contactJoin + ' ' + siWhereSql + ' AND si.sitgl IS NOT NULL GROUP BY month, salesmanId, salesmanName ORDER BY month DESC, revenue DESC LIMIT 180',
+      siBinds
+    );
+    salesmanMonthlyRaw = mRows;
+  } catch {}
+
+  const soSalesmanMap = new Map();
+  if (caps.hasSo) {
+    try {
+      const [soCols] = await conn.query('SHOW COLUMNS FROM m5_so');
+      const colSet = new Set(soCols.map((c) => String(c.Field || '').toLowerCase()));
+      const soSlsCol = ['sobagianpenjualan', 'sosalesman', 'sosales'].find((c) => colSet.has(c));
+      if (soSlsCol) {
+        const soWhere2 = ['COALESCE(so.sostatus, 0) NOT IN (6, 12)', 'so.sotgl >= ?'];
+        const soBinds2 = [effectiveDateFrom];
+        if (dateTo) { soWhere2.push('so.sotgl <= ?'); soBinds2.push(dateTo); }
+        const soJoin2 = caps.hasContact ? 'LEFT JOIN m1_contact c ON c.kid = so.socustomer LEFT JOIN m1_contact sls ON sls.kid = so.' + soSlsCol : '';
+        if (search) {
+          soWhere2.push(caps.hasContact ? "(so.sonotransaksi LIKE ? OR COALESCE(c.knama, '') LIKE ? OR COALESCE(sls.knama, '') LIKE ?)" : 'so.sonotransaksi LIKE ?');
+          soBinds2.push('%' + search + '%');
+          if (caps.hasContact) soBinds2.push('%' + search + '%', '%' + search + '%');
+        }
+        const [rows] = await conn.query(
+          'SELECT COALESCE(so.' + soSlsCol + ', 0) AS salesmanId, COUNT(*) AS soCount, COALESCE(SUM(so.sototaltransaksi), 0) AS soTotalValue ' +
+          'FROM m5_so so ' + soJoin2 + ' WHERE ' + soWhere2.join(' AND ') + ' GROUP BY salesmanId',
+          soBinds2
+        );
+        for (const r of rows) {
+          soSalesmanMap.set(Number(r.salesmanId || 0), { soCount: Number(r.soCount || 0), soTotalValue: Number(r.soTotalValue || 0) });
+        }
+      }
+    } catch {}
+  }
+
+  const srSalesmanMap = new Map();
+  if (caps.hasSr) {
+    try {
+      const [srCols] = await conn.query('SHOW COLUMNS FROM m5_sr');
+      const colSet = new Set(srCols.map((c) => String(c.Field || '').toLowerCase()));
+      const srSlsCol = ['srbagianpenjualan', 'srsalesman', 'srsales'].find((c) => colSet.has(c));
+      if (srSlsCol) {
+        const srWhere2 = ['COALESCE(sr.srstatus, 0) NOT IN (6, 12)', 'sr.srtgl >= ?'];
+        const srBinds2 = [effectiveDateFrom];
+        if (dateTo) { srWhere2.push('sr.srtgl <= ?'); srBinds2.push(dateTo); }
+        const srJoin2 = caps.hasContact ? 'LEFT JOIN m1_contact c ON c.kid = sr.srcustomer LEFT JOIN m1_contact sls ON sls.kid = sr.' + srSlsCol : '';
+        if (search) {
+          srWhere2.push(caps.hasContact ? "(sr.srnotransaksi LIKE ? OR COALESCE(c.knama, '') LIKE ? OR COALESCE(sls.knama, '') LIKE ?)" : 'sr.srnotransaksi LIKE ?');
+          srBinds2.push('%' + search + '%');
+          if (caps.hasContact) srBinds2.push('%' + search + '%', '%' + search + '%');
+        }
+        const [rows] = await conn.query(
+          'SELECT COALESCE(sr.' + srSlsCol + ', 0) AS salesmanId, COUNT(*) AS returnCount, COALESCE(SUM(sr.srtotaltransaksi), 0) AS returnTotalValue ' +
+          'FROM m5_sr sr ' + srJoin2 + ' WHERE ' + srWhere2.join(' AND ') + ' GROUP BY salesmanId',
+          srBinds2
+        );
+        for (const r of rows) {
+          srSalesmanMap.set(Number(r.salesmanId || 0), { returnCount: Number(r.returnCount || 0), returnTotalValue: Number(r.returnTotalValue || 0) });
+        }
+      }
+    } catch {}
+  }
+
+  const grandTotalRev = Number(kpiRows[0]?.totalRevenue || 0);
+  const slsMap = new Map();
+  const ensureSls = (rawId, rawCode, rawName) => {
+    const idNum = Number(rawId || 0);
+    const trimmedName = String(rawName || '').trim();
+    const isUnassigned = idNum <= 0 || !trimmedName || trimmedName === '-' || /^tanpa\s+salesman$/i.test(trimmedName);
+    const key = isUnassigned ? 0 : idNum;
+    let entry = slsMap.get(key);
+    if (!entry) {
+      entry = {
+        salesmanId: key,
+        salesmanCode: isUnassigned ? '-' : (String(rawCode || '').trim() || String(key)),
+        salesmanName: isUnassigned ? UNASSIGNED_SALESMAN : trimmedName,
+        isUnassigned,
+        invoiceCount: 0,
+        customerCount: 0,
+        totalRevenue: 0,
+        totalPaid: 0,
+        periodReceivable: 0,
+        avgInvoiceValue: 0,
+        revenueSharePct: 0,
+        collectionRatePct: 0,
+        unpaidInvoiceCount: 0,
+        totalReceivable: 0,
+        overdueInvoiceCount: 0,
+        overdueAmount: 0,
+      };
+      slsMap.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const r of salesmanPeriodRows) {
+    const e = ensureSls(r.salesmanId, r.salesmanCode, r.salesmanName);
+    e.invoiceCount += Number(r.invoiceCount || 0);
+    e.customerCount += Number(r.customerCount || 0);
+    e.totalRevenue += Number(r.totalRevenue || 0);
+    e.totalPaid += Number(r.totalPaid || 0);
+    e.periodReceivable += Number(r.periodReceivable || 0);
+  }
+  for (const r of salesmanArRows) {
+    const e = ensureSls(r.salesmanId, r.salesmanCode, r.salesmanName);
+    e.unpaidInvoiceCount += Number(r.unpaidInvoiceCount || 0);
+    e.totalReceivable += Number(r.totalReceivable || 0);
+    e.overdueInvoiceCount += Number(r.overdueInvoiceCount || 0);
+    e.overdueAmount += Number(r.overdueAmount || 0);
+  }
+
+  const salesmanKpi = Array.from(slsMap.values())
+    .map((e) => {
+      const soInfo = soSalesmanMap.get(e.salesmanId);
+      const srInfo = srSalesmanMap.get(e.salesmanId);
+      return {
+        ...e,
+        avgInvoiceValue: e.invoiceCount > 0 ? e.totalRevenue / e.invoiceCount : 0,
+        revenueSharePct: grandTotalRev > 0 ? (e.totalRevenue / grandTotalRev) * 100 : 0,
+        collectionRatePct: e.totalRevenue > 0 ? Math.min(100, Math.max(0, (e.totalPaid / e.totalRevenue) * 100)) : 0,
+        ...(soSalesmanMap.size > 0 ? { soCount: soInfo?.soCount || 0, soTotalValue: soInfo?.soTotalValue || 0 } : {}),
+        ...(srSalesmanMap.size > 0 ? { returnCount: srInfo?.returnCount || 0, returnTotalValue: srInfo?.returnTotalValue || 0 } : {}),
+      };
+    })
+    .sort((a, b) => b.totalRevenue - a.totalRevenue || b.totalReceivable - a.totalReceivable);
+
+  const salesmanMonthly = salesmanMonthlyRaw.map((r) => {
+    const idNum = Number(r.salesmanId || 0);
+    const nm = String(r.salesmanName || '').trim();
+    const isUn = idNum <= 0 || !nm || nm === '-' || /^tanpa\s+salesman$/i.test(nm);
+    return {
+      month: String(r.month || ''),
+      salesmanId: isUn ? 0 : idNum,
+      salesmanName: isUn ? UNASSIGNED_SALESMAN : nm,
+      invoiceCount: Number(r.invoiceCount || 0),
+      revenue: Number(r.revenue || 0),
+      paid: Number(r.paid || 0),
+    };
+  });
+
   const mapInv = (r) => {
     const dt = fmtDate(r.date);
     return {
@@ -746,6 +924,9 @@ async function queryMyErpPlusSales(conn, opts, caps) {
       totalValue: Number(r.totalValue || 0),
       invoiceCount: Number(r.invoiceCount || 0),
     })),
+    salesmanKpi,
+    salesmanMonthly,
+    salesmanKpiSource: 'database',
     invoices: invRows.map(mapInv),
     unpaidInvoices: unpaidRows.map(mapInv),
     salesOrders: soRows.map((r) => ({
