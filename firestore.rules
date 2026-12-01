@@ -789,6 +789,67 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFollowupStatus(status) {
+      return status in ['Belum Ditagih', 'Sudah Dihubungi', 'Janji Bayar', 'Sengketa', 'Selesai'];
+    }
+
+    function isValidFollowupChannel(channel) {
+      return channel in ['none', 'whatsapp', 'email', 'phone', 'visit'];
+    }
+
+    function isValidInvoiceFollowup(data) {
+      return data.keys().hasAll([
+          'id', 'scope', 'invoiceId', 'docNo', 'customerName', 'salesmanName',
+          'status', 'promiseDate', 'note', 'lastContactChannel',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'invoiceId', 'docNo', 'customerName', 'salesmanName',
+          'status', 'promiseDate', 'note', 'lastContactChannel',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.scope == 'workspace'
+        && data.invoiceId is int && data.invoiceId >= 0
+        && isNonEmptyString(data.docNo, 80)
+        && isNonEmptyString(data.customerName, 160)
+        && isBoundedString(data.salesmanName, 120)
+        && isValidFollowupStatus(data.status)
+        && isBoundedString(data.promiseDate, 20)
+        && isBoundedString(data.note, 1000)
+        && isValidFollowupChannel(data.lastContactChannel)
+        && isValidId(data.updatedByUid)
+        && isNonEmptyString(data.updatedByName, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSalesmanTarget(data) {
+      return data.keys().hasAll([
+          'id', 'scope', 'periodMonth', 'salesmanKey', 'salesmanId', 'salesmanName',
+          'targetRevenue', 'targetCollectionPct', 'notes',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'periodMonth', 'salesmanKey', 'salesmanId', 'salesmanName',
+          'targetRevenue', 'targetCollectionPct', 'notes',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.scope == 'workspace'
+        && isNonEmptyString(data.periodMonth, 20)
+        && isNonEmptyString(data.salesmanKey, 120)
+        && data.salesmanId is int && data.salesmanId >= 0
+        && isNonEmptyString(data.salesmanName, 160)
+        && data.targetRevenue is number && data.targetRevenue >= 0 && data.targetRevenue <= 100000000000000
+        && data.targetCollectionPct is number && data.targetCollectionPct >= 0 && data.targetCollectionPct <= 100
+        && isBoundedString(data.notes, 500)
+        && isValidId(data.updatedByUid)
+        && isNonEmptyString(data.updatedByName, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -1627,6 +1688,62 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(layoutId)
+        && isSuperAdmin();
+    }
+
+    // Overdue Invoice Collection Follow-Up & Promise-to-Pay Tracker (Non-PII operational tracking)
+    match /invoice_followups/{followupId} {
+      allow get: if isVerifiedUser() && isValidId(followupId) && existing().scope == 'workspace';
+      allow list: if isVerifiedUser() && resource.data.scope == 'workspace';
+
+      allow create: if isVerifiedUser()
+        && isValidId(followupId)
+        && isValidInvoiceFollowup(incoming())
+        && incoming().id == followupId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(followupId)
+        && isValidInvoiceFollowup(incoming())
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(followupId)
+        && isAnyAdmin();
+    }
+
+    // Monthly Salesman KPI Targets (Target vs Realisasi)
+    match /salesman_targets/{targetId} {
+      allow get: if isVerifiedUser() && isValidId(targetId) && existing().scope == 'workspace';
+      allow list: if isVerifiedUser() && resource.data.scope == 'workspace';
+
+      allow create: if isVerifiedUser()
+        && isValidId(targetId)
+        && isValidSalesmanTarget(incoming())
+        && incoming().id == targetId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAnyAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(targetId)
+        && isValidSalesmanTarget(incoming())
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAnyAdmin();
+
+      allow delete: if isVerifiedUser()
+        && isValidId(targetId)
         && isSuperAdmin();
     }
   }

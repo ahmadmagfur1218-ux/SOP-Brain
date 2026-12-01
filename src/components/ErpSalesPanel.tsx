@@ -80,6 +80,7 @@ export interface ErpSalesInvoiceRow {
   date: string;
   dueDate: string;
   customerName: string;
+  salesmanId?: number;
   salesmanName: string;
   warehouse: string;
   currency: string;
@@ -178,6 +179,7 @@ export interface ErpSalesQueryResult {
   salesmanKpiSource?: 'database' | 'sample';
   invoices: ErpSalesInvoiceRow[];
   unpaidInvoices: ErpSalesInvoiceRow[];
+  overdueInvoices?: ErpSalesInvoiceRow[];
   salesOrders: ErpSalesOrderRow[];
   deliveryOrders: ErpDeliveryOrderRow[];
   salesReturns: ErpSalesReturnRow[];
@@ -936,6 +938,10 @@ export function ErpSalesPanel({
         <ErpSalesmanKpiView
           rows={data.salesmanKpi || []}
           monthlyRows={data.salesmanMonthly || []}
+          overdueInvoices={
+            data.overdueInvoices ??
+            (data.unpaidInvoices || []).filter((u) => u.isOverdue && u.balance > 0)
+          }
           source={data.salesmanKpiSource || 'database'}
           companyKpi={data.kpi}
           period={data.period}

@@ -1,4 +1,6 @@
-export const LOCAL_BRIDGE_SCRIPT = `// erp-mysql-bridge.mjs (v12 - Native myerpplus: Stok m1_* + BI Finance/Sales/Purchasing/Inventory/Production + Master Karyawan m1_contact + Hak Akses User m0_user/m0_role_menu + Purchasing m4_* + Sales m5_* + Keuangan m2_* + Produksi m6_* + Aset Tetap m7_*)
+export const EXPECTED_ERP_BRIDGE_VERSION = '2026.12.01';
+
+export const LOCAL_BRIDGE_SCRIPT = `// erp-mysql-bridge.mjs (v13 - Native myerpplus: Stok m1_* (baktif=1) + Executive Pulse + Doc Detail + Contact Profile + Global Search + BI Finance/Sales/Purchasing/Inventory/Production + Master Karyawan m1_contact + Hak Akses User m0_user/m0_role_menu + Purchasing m4_* + Sales m5_* + Keuangan m2_* + Produksi m6_* + Aset Tetap m7_*)
 // Aturan periode aktif: transaksi mulai 2026-03-01 ke atas (di bawah Maret 2026 diabaikan,
 // KECUALI untuk saldo Hutang & Piutang / AR & AP serta Master Aset Tetap m7_asset yang bersifat kumulatif).
 // Angka Laporan Pembelian (Domestic 520105, Import 520104, Return 510103, Discount 510102) ditarik 100% dari m2_transaction_journal agar cocok presisi dengan Laporan Keuangan.
@@ -15,6 +17,7 @@ export const LOCAL_BRIDGE_SCRIPT = `// erp-mysql-bridge.mjs (v12 - Native myerpp
 import http from 'node:http';
 import mysql from 'mysql2/promise';
 
+const BRIDGE_VERSION = '2026.12.01';
 const ACTIVE_CUTOFF_DATE = '2026-03-01';
 const ANOMALY_ABS_THRESHOLD = 1e14;
 
@@ -90,7 +93,7 @@ const pool = mysql.createPool({
   database: CONFIG.mysqlDatabase,
   user: CONFIG.mysqlUser,
   password: CONFIG.mysqlPassword,
-  connectionLimit: 5,
+  connectionLimit: 10,
   connectTimeout: 8000,
   decimalNumbers: true,
   dateStrings: true,
@@ -264,10 +267,11 @@ async function queryMyErpPlusStock(conn, opts) {
   const itemColsArr = await getTableCols(conn, 'm1_item');
   const whColsArr = hasWarehouse ? await getTableCols(conn, 'm1_warehouse') : [];
   const hasBjenis = itemColsArr.some((c) => c.toLowerCase() === 'bjenis');
-  // Strict: hanya item aktif (baktif = 1) DAN jenis Persediaan (bjenis = 'P'; Jasa 'J' disembunyikan)
+  const itemActiveCol = itemColsArr.find((c) => ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif'].includes(c.toLowerCase())) || 'baktif';
+  // Strict: hanya item aktif (baktif = 1, non-aktif 0 & NULL disembunyikan) DAN jenis Persediaan (bjenis = 'P'; Jasa 'J' disembunyikan)
   const baseItemFilter = hasBjenis
-    ? "i.baktif = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
-    : 'i.baktif = 1';
+    ? "COALESCE(i.\`" + itemActiveCol + "\`, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+    : 'COALESCE(i.\`' + itemActiveCol + '\`, 0) = 1';
 
   // Logika Gudang Intransit (WAJIB): stok fisik/tersedia mengecualikan Gudang Intransit (virtual)
   const { isIntransitSql, isPhysicalSql } = buildIntransitSqlParts(hasWarehouse, whColsArr);
@@ -552,7 +556,7 @@ async function queryMyErpPlusSales(conn, opts, caps) {
 
   const [invRows] = await conn.query(
     'SELECT si.siid AS id, si.sinotransaksi AS docNo, si.sitgl AS date, si.sitgljatuhtempo AS dueDate, ' +
-    custNameExpr + ' AS customerName, ' + salesNameExpr + ' AS salesmanName, ' +
+    custNameExpr + ' AS customerName, COALESCE(si.sibagianpenjualan, 0) AS salesmanId, ' + salesNameExpr + ' AS salesmanName, ' +
     "COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse, COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency, " +
     'COALESCE(si.sitotaltransaksi, 0) AS total, COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0) AS paid, ' +
     'CASE WHEN COALESCE(si.sistatuslunas, 0) = 1 THEN 0 ELSE GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) END AS balance, ' +
@@ -565,7 +569,7 @@ async function queryMyErpPlusSales(conn, opts, caps) {
 
   const [unpaidRows] = await conn.query(
     'SELECT si.siid AS id, si.sinotransaksi AS docNo, si.sitgl AS date, si.sitgljatuhtempo AS dueDate, ' +
-    custNameExpr + ' AS customerName, ' + salesNameExpr + ' AS salesmanName, ' +
+    custNameExpr + ' AS customerName, COALESCE(si.sibagianpenjualan, 0) AS salesmanId, ' + salesNameExpr + ' AS salesmanName, ' +
     "COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse, COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency, " +
     'COALESCE(si.sitotaltransaksi, 0) AS total, COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0) AS paid, ' +
     'GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) AS balance, ' +
@@ -576,6 +580,22 @@ async function queryMyErpPlusSales(conn, opts, caps) {
     ' ORDER BY si.sitgljatuhtempo ASC, si.sitgl ASC LIMIT ?',
     [...arBinds, limit]
   );
+
+  let overdueRows = [];
+  try {
+    const [ovRows] = await conn.query(
+      'SELECT si.siid AS id, si.sinotransaksi AS docNo, si.sitgl AS date, si.sitgljatuhtempo AS dueDate, ' +
+      custNameExpr + ' AS customerName, COALESCE(si.sibagianpenjualan, 0) AS salesmanId, ' + salesNameExpr + ' AS salesmanName, ' +
+      "COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse, COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency, " +
+      'COALESCE(si.sitotaltransaksi, 0) AS total, COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0) AS paid, ' +
+      'GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) AS balance, ' +
+      '0 AS isPaid, 1 AS isOverdue, COALESCE(si.sistatus, 0) AS statusCode ' +
+      'FROM m5_si si ' + contactJoin + ' ' + arWhereSql +
+      ' AND si.sitgljatuhtempo IS NOT NULL AND si.sitgljatuhtempo < CURDATE() ORDER BY si.sitgljatuhtempo ASC, si.sitgl ASC LIMIT 500',
+      arBinds
+    );
+    overdueRows = ovRows;
+  } catch {}
 
   let soAgg = { soCount: 0, soTotalValue: 0, soOutstandingCount: 0 };
   let soRows = [];
@@ -866,6 +886,7 @@ async function queryMyErpPlusSales(conn, opts, caps) {
       date: dt,
       dueDate: fmtDate(r.dueDate),
       customerName: String(r.customerName || '-'),
+      salesmanId: Number(r.salesmanId || 0),
       salesmanName: String(r.salesmanName || '-'),
       warehouse: String(r.warehouse || '-'),
       currency: String(r.currency || 'IDR'),
@@ -929,6 +950,7 @@ async function queryMyErpPlusSales(conn, opts, caps) {
     salesmanKpiSource: 'database',
     invoices: invRows.map(mapInv),
     unpaidInvoices: unpaidRows.map(mapInv),
+    overdueInvoices: overdueRows.map(mapInv),
     salesOrders: soRows.map((r) => ({
       id: Number(r.id || 0),
       docNo: String(r.docNo || '-'),
@@ -1033,7 +1055,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         'SELECT MIN(' + spec.d + ') AS mnAll, MAX(' + spec.d + ') AS mxAll, ' +
         'MIN(CASE WHEN ' + spec.d + ' >= ? THEN ' + spec.d + ' END) AS mnAct, ' +
         'MAX(CASE WHEN ' + spec.d + ' >= ? THEN ' + spec.d + ' END) AS mxAct ' +
-        'FROM ' + spec.t + ' WHERE COALESCE(' + spec.s + ', 0) NOT IN (6, 12) AND ' + spec.d + ' IS NOT NULL',
+        'FROM ' + spec.t + ' WHERE COALESCE(' + spec.s + ', 0) IN (2, 3, 4, 7) AND ' + spec.d + ' IS NOT NULL',
         [ACTIVE_CUTOFF_DATE, ACTIVE_CUTOFF_DATE]
       );
       if (r[0]) {
@@ -1068,7 +1090,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
   if (hasSi) {
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, si.sicustomer AS cid FROM m5_si si " +
-      'WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql +
+      'WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql +
       ' AND si.sicustomer IS NOT NULL AND si.sicustomer > 0 GROUP BY ym, si.sicustomer',
       [rolling3mDateFrom, ...siDateToBind]
     );
@@ -1083,7 +1105,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
   if (hasSo) {
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(so.sotgl, '%Y-%m') AS ym, so.socustomer AS cid FROM m5_so so " +
-      'WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND so.sotgl >= ?' + soDateToSql +
+      'WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) AND so.sotgl >= ?' + soDateToSql +
       ' AND so.socustomer IS NOT NULL AND so.socustomer > 0 GROUP BY ym, so.socustomer',
       [prevMonthDateFrom, ...soDateToBind]
     );
@@ -1140,7 +1162,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     const [siCustRows] = await conn.query(
       'SELECT si.sicustomer AS customerId, ' + custCodeExpr + ' AS customerCode, ' + custNameExpr + ' AS customerName, ' +
       'COUNT(DISTINCT si.siid) AS invoiceCount, COALESCE(SUM(si.sitotaltransaksi), 0) AS headerSales ' +
-      'FROM m5_si si ' + contactJoin + ' WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql +
+      'FROM m5_si si ' + contactJoin + ' WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql +
       ' AND si.sicustomer IS NOT NULL AND si.sicustomer > 0 GROUP BY si.sicustomer, customerCode, customerName',
       [effectiveDateFrom, ...siDateToBind]
     );
@@ -1165,7 +1187,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         const [detHppRows] = await conn.query(
           'SELECT si.sicustomer AS customerId, COALESCE(SUM(' + lineNetExpr + '), 0) AS detailSales, COALESCE(SUM(' + hppExpr + '), 0) AS detailHpp ' +
           'FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + siDetSiFk + '\` ' +
-          'WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql + ' AND si.sicustomer > 0 GROUP BY si.sicustomer',
+          'WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql + ' AND si.sicustomer > 0 GROUP BY si.sicustomer',
           [effectiveDateFrom, ...siDateToBind]
         );
         let tot = 0;
@@ -1212,7 +1234,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
           'SELECT si.sicustomer AS customerId, COALESCE(SUM(' + lineNetExpr + '), 0) AS detailSales, ' +
           'COALESCE(SUM(COALESCE(d.\`' + siDetQtyCol + '\`, 0) * COALESCE(i.\`' + itemHppCol + '\`, 0)), 0) AS itemHpp ' +
           'FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + siDetSiFk + '\` LEFT JOIN m1_item i ON i.bid = d.\`' + siDetItemFk + '\` ' +
-          'WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql + ' AND si.sicustomer > 0 GROUP BY si.sicustomer',
+          'WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql + ' AND si.sicustomer > 0 GROUP BY si.sicustomer',
           [effectiveDateFrom, ...siDateToBind]
         );
         let tot = 0;
@@ -1250,7 +1272,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
       'SUM(CASE WHEN COALESCE(so.sostatus, 0) IN (4, 7)' + closeCond + ' THEN 1 ELSE 0 END) AS soCompleteOrCloseCount, ' +
       'COALESCE(SUM(CASE WHEN COALESCE(so.sostatus, 0) = 4 THEN COALESCE(so.sototaltransaksi, 0) ELSE 0 END), 0) AS soCompleteValue, ' +
       'COALESCE(SUM(CASE WHEN COALESCE(so.sostatus, 0) IN (4, 7)' + closeCond + ' THEN COALESCE(so.sototaltransaksi, 0) ELSE 0 END), 0) AS soCompleteOrCloseValue ' +
-      'FROM m5_so so WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND so.sotgl >= ?' + soDateToSql + ' GROUP BY ym',
+      'FROM m5_so so WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) AND so.sotgl >= ?' + soDateToSql + ' GROUP BY ym',
       [prevMonthDateFrom, ...soDateToBind]
     );
     for (const r of rows) {
@@ -1305,8 +1327,8 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         'COALESCE(sq.soQty, 0) AS soQty, COALESCE(sq.soLineVal, 0) AS soLineVal, COALESCE(dq.doQty, 0) AS doQty, COALESCE(dq.doLineVal, 0) AS doLineVal ' +
         'FROM m5_so so ' +
         'LEFT JOIN (SELECT \`' + soDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(\`' + soDetQtyCol + '\`, 0)), 0) AS soQty, COALESCE(SUM(' + soLineValExpr + '), 0) AS soLineVal FROM m5_so_detail sd GROUP BY \`' + soDetSoFk + '\`) sq ON sq.soid = so.soid ' +
-        'LEFT JOIN (SELECT dd.\`' + doDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(dd.\`' + doDetQtyCol + '\`, 0)), 0) AS doQty, COALESCE(SUM(' + doLineValExpr + '), 0) AS doLineVal FROM m5_do_detail dd INNER JOIN m5_do d ON d.doid = dd.\`' + doDetDoFk + '\` WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12) GROUP BY dd.\`' + doDetSoFk + '\`) dq ON dq.soid = so.soid ' +
-        'WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND so.sotgl >= ?' + soDateToSql,
+        'LEFT JOIN (SELECT dd.\`' + doDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(dd.\`' + doDetQtyCol + '\`, 0)), 0) AS doQty, COALESCE(SUM(' + doLineValExpr + '), 0) AS doLineVal FROM m5_do_detail dd INNER JOIN m5_do d ON d.doid = dd.\`' + doDetDoFk + '\` WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7) GROUP BY dd.\`' + doDetSoFk + '\`) dq ON dq.soid = so.soid ' +
+        'WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) AND so.sotgl >= ?' + soDateToSql,
         [effectiveDateFrom, ...soDateToBind]
       );
       for (const r of rows) {
@@ -1333,8 +1355,8 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         'COALESCE(sq.soQty, 0) AS soQty, COALESCE(sq.soLineVal, 0) AS soLineVal, COALESCE(iq.siQty, 0) AS siQty, COALESCE(iq.siLineVal, 0) AS siLineVal ' +
         'FROM m5_so so ' +
         'LEFT JOIN (SELECT \`' + soDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(\`' + soDetQtyCol + '\`, 0)), 0) AS soQty, COALESCE(SUM(' + soLineValExpr + '), 0) AS soLineVal FROM m5_so_detail sd GROUP BY \`' + soDetSoFk + '\`) sq ON sq.soid = so.soid ' +
-        'LEFT JOIN (SELECT sd2.\`' + siDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(sd2.\`' + siDetQtyCol + '\`, 0)), 0) AS siQty, COALESCE(SUM(' + siLineValExpr + '), 0) AS siLineVal FROM m5_si_detail sd2 INNER JOIN m5_si si ON si.siid = sd2.\`' + siDetSiFk + '\` WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) GROUP BY sd2.\`' + siDetSoFk + '\`) iq ON iq.soid = so.soid ' +
-        'WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND so.sotgl >= ?' + soDateToSql,
+        'LEFT JOIN (SELECT sd2.\`' + siDetSoFk + '\` AS soid, COALESCE(SUM(COALESCE(sd2.\`' + siDetQtyCol + '\`, 0)), 0) AS siQty, COALESCE(SUM(' + siLineValExpr + '), 0) AS siLineVal FROM m5_si_detail sd2 INNER JOIN m5_si si ON si.siid = sd2.\`' + siDetSiFk + '\` WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) GROUP BY sd2.\`' + siDetSoFk + '\`) iq ON iq.soid = so.soid ' +
+        'WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) AND so.sotgl >= ?' + soDateToSql,
         [effectiveDateFrom, ...soDateToBind]
       );
       for (const r of rows) {
@@ -1357,7 +1379,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         "SELECT DATE_FORMAT(so.sotgl, '%Y-%m') AS ym, COALESCE(SUM(COALESCE(sd.\`" + soDetQtyCol + "\`, 0)), 0) AS soQty, " +
         'COALESCE(SUM(LEAST(COALESCE(sd.\`' + soDetQtyCol + '\`, 0), COALESCE(sd.\`' + soDetRealizedCol + '\`, 0))), 0) AS realQty, ' +
         'COALESCE(SUM(' + soLineValExpr + '), 0) AS soVal FROM m5_so_detail sd INNER JOIN m5_so so ON so.soid = sd.\`' + soDetSoFk + '\` ' +
-        'WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND so.sotgl >= ?' + soDateToSql + ' GROUP BY ym',
+        'WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) AND so.sotgl >= ?' + soDateToSql + ' GROUP BY ym',
         [effectiveDateFrom, ...soDateToBind]
       );
       for (const r of rows) {
@@ -1382,7 +1404,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, d.\`" + siDetItemFk + "\` AS itemId, MAX(" + iCode + ") AS itemCode, MAX(" + iName + ") AS itemName, " +
         "SUBSTRING_INDEX(GROUP_CONCAT(d.\`" + siDetPriceCol + "\` ORDER BY si.sitgl DESC, si.siid DESC SEPARATOR ','), ',', 1) AS lastPrice " +
         'FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + siDetSiFk + '\` ' + (hasItem ? 'LEFT JOIN m1_item i ON i.bid = d.\`' + siDetItemFk + '\` ' : '') +
-        'WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql + ' AND COALESCE(d.\`' + siDetPriceCol + '\`, 0) > 0 AND d.\`' + siDetItemFk + '\` > 0 GROUP BY ym, d.\`' + siDetItemFk + '\`',
+        'WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql + ' AND COALESCE(d.\`' + siDetPriceCol + '\`, 0) > 0 AND d.\`' + siDetItemFk + '\` > 0 GROUP BY ym, d.\`' + siDetItemFk + '\`',
         [prevMonthDateFrom, ...siDateToBind]
       );
       const priceByMonthItem = new Map();
@@ -1427,17 +1449,17 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     let siSoJoinSql = '', hasSiTarget = false;
     if (hasSo && hasSiDet && siDetSiFk && siDetSoFk) {
       hasSiTarget = true;
-      siSoJoinSql = 'LEFT JOIN (SELECT sd.\`' + siDetSiFk + '\` AS siid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_si_detail sd INNER JOIN m5_so so ON so.soid = sd.\`' + siDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) GROUP BY sd.\`' + siDetSiFk + '\`) tgt ON tgt.siid = si.siid';
+      siSoJoinSql = 'LEFT JOIN (SELECT sd.\`' + siDetSiFk + '\` AS siid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_si_detail sd INNER JOIN m5_so so ON so.soid = sd.\`' + siDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) GROUP BY sd.\`' + siDetSiFk + '\`) tgt ON tgt.siid = si.siid';
     } else if (hasSo && hasSiDet && hasDo && hasDoDet && siDetSiFk && siDetDoFk && doDetDoFk && doDetSoFk) {
       hasSiTarget = true;
-      siSoJoinSql = 'LEFT JOIN (SELECT sd.\`' + siDetSiFk + '\` AS siid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_si_detail sd INNER JOIN m5_do_detail dd ON dd.\`' + doDetDoFk + '\` = sd.\`' + siDetDoFk + '\` INNER JOIN m5_so so ON so.soid = dd.\`' + doDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) GROUP BY sd.\`' + siDetSiFk + '\`) tgt ON tgt.siid = si.siid';
+      siSoJoinSql = 'LEFT JOIN (SELECT sd.\`' + siDetSiFk + '\` AS siid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_si_detail sd INNER JOIN m5_do_detail dd ON dd.\`' + doDetDoFk + '\` = sd.\`' + siDetDoFk + '\` INNER JOIN m5_so so ON so.soid = dd.\`' + doDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) GROUP BY sd.\`' + siDetSiFk + '\`) tgt ON tgt.siid = si.siid';
     }
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, COUNT(*) AS ivTotal, " +
       (hasSiTarget
         ? 'SUM(CASE WHEN tgt.targetDate IS NOT NULL THEN 1 ELSE 0 END) AS ivLinked, SUM(CASE WHEN tgt.targetDate IS NOT NULL AND si.sitgl <= tgt.targetDate THEN 1 ELSE 0 END) AS ivLinkedOnTime, SUM(CASE WHEN tgt.targetDate IS NULL OR si.sitgl <= tgt.targetDate THEN 1 ELSE 0 END) AS ivOnTime '
         : '0 AS ivLinked, 0 AS ivLinkedOnTime, COUNT(*) AS ivOnTime ') +
-      'FROM m5_si si ' + siSoJoinSql + ' WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql + ' GROUP BY ym',
+      'FROM m5_si si ' + siSoJoinSql + ' WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql + ' GROUP BY ym',
       [effectiveDateFrom, ...siDateToBind]
     );
     for (const r of rows) {
@@ -1452,14 +1474,14 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     const doActualDateExpr = doShipDateCol ? "COALESCE(NULLIF(d.\`" + doShipDateCol + "\`, '0000-00-00'), d.dotgl)" : 'd.dotgl';
     const hasDoTarget = Boolean(hasSo && hasDoDet && doDetDoFk && doDetSoFk);
     const doSoJoinSql = hasDoTarget
-      ? 'LEFT JOIN (SELECT dd.\`' + doDetDoFk + '\` AS doid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_do_detail dd INNER JOIN m5_so so ON so.soid = dd.\`' + doDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) GROUP BY dd.\`' + doDetDoFk + '\`) tgt ON tgt.doid = d.doid'
+      ? 'LEFT JOIN (SELECT dd.\`' + doDetDoFk + '\` AS doid, MAX(' + soTargetExpr + ') AS targetDate FROM m5_do_detail dd INNER JOIN m5_so so ON so.soid = dd.\`' + doDetSoFk + '\` WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7) GROUP BY dd.\`' + doDetDoFk + '\`) tgt ON tgt.doid = d.doid'
       : '';
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(d.dotgl, '%Y-%m') AS ym, COUNT(*) AS doTotal, " +
       (hasDoTarget
         ? 'SUM(CASE WHEN tgt.targetDate IS NOT NULL THEN 1 ELSE 0 END) AS doLinked, SUM(CASE WHEN tgt.targetDate IS NOT NULL AND ' + doActualDateExpr + ' <= tgt.targetDate THEN 1 ELSE 0 END) AS doLinkedOnTime, SUM(CASE WHEN tgt.targetDate IS NULL OR ' + doActualDateExpr + ' <= tgt.targetDate THEN 1 ELSE 0 END) AS doOnTime '
         : '0 AS doLinked, 0 AS doLinkedOnTime, COUNT(*) AS doOnTime ') +
-      'FROM m5_do d ' + doSoJoinSql + ' WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12) AND d.dotgl >= ?' + doDateToSql + ' GROUP BY ym',
+      'FROM m5_do d ' + doSoJoinSql + ' WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7) AND d.dotgl >= ?' + doDateToSql + ' GROUP BY ym',
       [effectiveDateFrom, ...doDateToBind]
     );
     for (const r of rows) {
@@ -1478,7 +1500,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
   const soldValueByMonth = new Map();
   if (hasSr) {
     const [rows] = await conn.query(
-      "SELECT DATE_FORMAT(sr.srtgl, '%Y-%m') AS ym, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(sr.srtotaltransaksi, 0)), 0) AS val FROM m5_sr sr WHERE COALESCE(sr.srstatus, 0) NOT IN (6, 12) AND sr.srtgl >= ?" + srDateToSql + ' GROUP BY ym',
+      "SELECT DATE_FORMAT(sr.srtgl, '%Y-%m') AS ym, COUNT(*) AS cnt, COALESCE(SUM(COALESCE(sr.srtotaltransaksi, 0)), 0) AS val FROM m5_sr sr WHERE COALESCE(sr.srstatus, 0) IN (2, 3, 4, 7) AND sr.srtgl >= ?" + srDateToSql + ' GROUP BY ym',
       [effectiveDateFrom, ...srDateToBind]
     );
     for (const r of rows) {
@@ -1489,7 +1511,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
   }
   if (hasSi) {
     const [rows] = await conn.query(
-      "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, COALESCE(SUM(COALESCE(si.sitotaltransaksi, 0)), 0) AS val FROM m5_si si WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?" + siDateToSql + ' GROUP BY ym',
+      "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, COALESCE(SUM(COALESCE(si.sitotaltransaksi, 0)), 0) AS val FROM m5_si si WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?" + siDateToSql + ' GROUP BY ym',
       [effectiveDateFrom, ...siDateToBind]
     );
     for (const r of rows) { if (r.ym) soldValueByMonth.set(String(r.ym), Number(r.val || 0)); }
@@ -1516,7 +1538,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, d.\`" + siDetItemFk + "\` AS itemId, MAX(" + iCode + ") AS itemCode, MAX(" + iName + ") AS itemName, COALESCE(SUM(COALESCE(d.\`" + siDetQtyCol + "\`, 0)), 0) AS qty " +
       'FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + siDetSiFk + '\` ' + (hasItem ? 'LEFT JOIN m1_item i ON i.bid = d.\`' + siDetItemFk + '\` ' : '') +
-      'WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND si.sitgl >= ?' + siDateToSql + ' AND d.\`' + siDetItemFk + '\` > 0 GROUP BY ym, d.\`' + siDetItemFk + '\`',
+      'WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7) AND si.sitgl >= ?' + siDateToSql + ' AND d.\`' + siDetItemFk + '\` > 0 GROUP BY ym, d.\`' + siDetItemFk + '\`',
       [effectiveDateFrom, ...siDateToBind]
     );
     for (const r of rows) {
@@ -1532,7 +1554,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(sr.srtgl, '%Y-%m') AS ym, d.\`" + srDetItemFk + "\` AS itemId, MAX(" + iCode + ") AS itemCode, MAX(" + iName + ") AS itemName, COALESCE(SUM(COALESCE(d.\`" + srDetQtyCol + "\`, 0)), 0) AS qty " +
       'FROM m5_sr_detail d INNER JOIN m5_sr sr ON sr.srid = d.\`' + srDetSrFk + '\` ' + (hasItem ? 'LEFT JOIN m1_item i ON i.bid = d.\`' + srDetItemFk + '\` ' : '') +
-      'WHERE COALESCE(sr.srstatus, 0) NOT IN (6, 12) AND sr.srtgl >= ?' + srDateToSql + ' AND d.\`' + srDetItemFk + '\` > 0 GROUP BY ym, d.\`' + srDetItemFk + '\`',
+      'WHERE COALESCE(sr.srstatus, 0) IN (2, 3, 4, 7) AND sr.srtgl >= ?' + srDateToSql + ' AND d.\`' + srDetItemFk + '\` > 0 GROUP BY ym, d.\`' + srDetItemFk + '\`',
       [effectiveDateFrom, ...srDateToBind]
     );
     for (const r of rows) {
@@ -1548,7 +1570,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
     const [rows] = await conn.query(
       "SELECT DATE_FORMAT(d.dotgl, '%Y-%m') AS ym, dd.\`" + doDetItemFk + "\` AS itemId, MAX(" + iCode + ") AS itemCode, MAX(" + iName + ") AS itemName, COALESCE(SUM(COALESCE(dd.\`" + doDetQtyCol + "\`, 0)), 0) AS qty " +
       'FROM m5_do_detail dd INNER JOIN m5_do d ON d.doid = dd.\`' + doDetDoFk + '\` ' + (hasItem ? 'LEFT JOIN m1_item i ON i.bid = dd.\`' + doDetItemFk + '\` ' : '') +
-      'WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY ym, dd.\`' + doDetItemFk + '\`',
+      'WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY ym, dd.\`' + doDetItemFk + '\`',
       [effectiveDateFrom, ...doDateToBind]
     );
     for (const r of rows) {
@@ -1562,7 +1584,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
           "SELECT DATE_FORMAT(d.dotgl, '%Y-%m') AS ym, dd.\`" + doDetItemFk + "\` AS itemId, COALESCE(SUM(COALESCE(dd.\`" + doDetQtyCol + "\`, 0)), 0) AS doQty, COALESCE(MAX(sq.soQty), 0) AS soQty " +
           'FROM m5_do_detail dd INNER JOIN m5_do d ON d.doid = dd.\`' + doDetDoFk + '\` ' +
           'LEFT JOIN (SELECT \`' + soDetSoFk + '\` AS soid, \`' + soDetItemFk + '\` AS itemId, COALESCE(SUM(COALESCE(\`' + soDetQtyCol + '\`, 0)), 0) AS soQty FROM m5_so_detail GROUP BY \`' + soDetSoFk + '\`, \`' + soDetItemFk + '\`) sq ON sq.soid = dd.\`' + doDetSoFk + '\` AND sq.itemId = dd.\`' + doDetItemFk + '\` ' +
-          'WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetSoFk + '\` > 0 AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY ym, dd.\`' + doDetSoFk + '\`, dd.\`' + doDetItemFk + '\`',
+          'WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetSoFk + '\` > 0 AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY ym, dd.\`' + doDetSoFk + '\`, dd.\`' + doDetItemFk + '\`',
           [effectiveDateFrom, ...doDateToBind]
         );
         for (const r of varRows) {
@@ -1587,7 +1609,7 @@ async function queryMyErpPlusSalesBi(conn, opts) {
         'FROM m5_do_detail dd INNER JOIN m5_do d ON d.doid = dd.\`' + doDetDoFk + '\` ' +
         (hasSoLink ? 'LEFT JOIN m5_so so ON so.soid = dd.\`' + doDetSoFk + '\` ' : '') +
         (hasItem ? 'LEFT JOIN m1_item i ON i.bid = dd.\`' + doDetItemFk + '\` ' : '') +
-        'WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY dd.\`' + doDetItemFk + '\`, bucketIdx',
+        'WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7) AND d.dotgl >= ?' + doDateToSql + ' AND dd.\`' + doDetItemFk + '\` > 0 GROUP BY dd.\`' + doDetItemFk + '\`, bucketIdx',
         [effectiveDateFrom, ...doDateToBind]
       );
       const ltMap = new Map();
@@ -4696,7 +4718,7 @@ async function queryMyErpPlusPurchasingBi(conn, opts) {
   const statusExcl = (alias, col) => {
     if (!col) return '1=1';
     const ref = alias + '.\`' + col + '\`';
-    return "(" + ref + " IS NULL OR COALESCE(" + ref + ", 0) NOT IN (6, 12))";
+    return "(COALESCE(" + ref + ", 0) IN (2, 3, 4, 7))";
   };
   const toN = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
@@ -5325,7 +5347,7 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
   const itemCodeCol = pickColExact(itemCols, ['bkode', 'kode', 'kodebarang']) || 'bkode';
   const itemNameCol = pickColExact(itemCols, ['bnama', 'nama', 'namabarang']) || 'bnama';
   const itemUnitCol = pickColExact(itemCols, ['bsatuan', 'bsatuankecil', 'satuan']);
-  const itemActiveCol = pickColExact(itemCols, ['baktif', 'aktif']);
+  const itemActiveCol = pickColExact(itemCols, ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif']);
   const itemJenisCol = pickColExact(itemCols, ['bjenis']);
   const itemCatCol = pickColExact(itemCols, ['bkategori', 'idkategori', 'kategoribarang', 'bgolongan']);
   const itemCostCol = pickColExact(itemCols, ['bhargapokok', 'bhpp', 'bhargabeli', 'bmodal', 'bhargastandar', 'bhargabeliterakhir', 'bharga']);
@@ -5385,7 +5407,7 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
     if (riCols.has('riid') && riCols.has('ritgl') && fk && itCol && pCol) {
       try {
         const [lpRows] = await conn.query(
-          "SELECT d.\`" + itCol + "\` AS itemId, SUBSTRING_INDEX(GROUP_CONCAT(ROUND(COALESCE(d.\`" + pCol + "\`, 0) * " + kurs + ", 4) ORDER BY ri.ritgl DESC, ri.riid DESC), ',', 1) AS lastPrice FROM m4_ri_detail d INNER JOIN m4_ri ri ON ri.riid = d.\`" + fk + "\` WHERE COALESCE(ri.ristatus,0) NOT IN (6,12) AND COALESCE(d.\`" + pCol + "\`, 0) > 0 GROUP BY d.\`" + itCol + "\`"
+          "SELECT d.\`" + itCol + "\` AS itemId, SUBSTRING_INDEX(GROUP_CONCAT(ROUND(COALESCE(d.\`" + pCol + "\`, 0) * " + kurs + ", 4) ORDER BY ri.ritgl DESC, ri.riid DESC), ',', 1) AS lastPrice FROM m4_ri_detail d INNER JOIN m4_ri ri ON ri.riid = d.\`" + fk + "\` WHERE COALESCE(ri.ristatus,0) IN (2,3,4,7) AND COALESCE(d.\`" + pCol + "\`, 0) > 0 GROUP BY d.\`" + itCol + "\`"
         );
         for (const r of lpRows) { const id = Number(r.itemId || 0), p = Number(r.lastPrice || 0); if (id > 0 && p > 0) lastRiCostByItem.set(id, p); }
       } catch {}
@@ -5393,7 +5415,7 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
   }
 
   const itemConds = [];
-  if (itemActiveCol) itemConds.push('COALESCE(i.\`' + itemActiveCol + '\`, 1) = 1');
+  if (itemActiveCol) itemConds.push('COALESCE(i.\`' + itemActiveCol + '\`, 0) = 1');
   if (itemJenisCol) itemConds.push("UPPER(TRIM(COALESCE(i.\`" + itemJenisCol + "\`, ''))) = 'P'");
   const itemWhereSql = itemConds.length ? 'WHERE ' + itemConds.join(' AND ') : '';
 
@@ -5473,9 +5495,9 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
     if (gCols.has('grnid') && gCols.has('grntgl') && fk && qCol && itFk) {
       try {
         const vExpr = pCol ? 'COALESCE(d.\`' + qCol + '\`, 0) * COALESCE(d.\`' + pCol + '\`, 0) * ' + kurs : '0';
-        const [mRows] = await conn.query("SELECT DATE_FORMAT(grn.grntgl, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty, COALESCE(SUM(" + vExpr + "), 0) AS val FROM m4_grn_detail d INNER JOIN m4_grn grn ON grn.grnid = d.\`" + fk + "\` WHERE COALESCE(grn.grnstatus,0) NOT IN (6,12) AND grn.grntgl >= ? AND grn.grntgl <= ? GROUP BY DATE_FORMAT(grn.grntgl, '%Y-%m')", [dateFrom, dateTo]);
+        const [mRows] = await conn.query("SELECT DATE_FORMAT(grn.grntgl, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty, COALESCE(SUM(" + vExpr + "), 0) AS val FROM m4_grn_detail d INNER JOIN m4_grn grn ON grn.grnid = d.\`" + fk + "\` WHERE COALESCE(grn.grnstatus,0) IN (2,3,4,7) AND grn.grntgl >= ? AND grn.grntgl <= ? GROUP BY DATE_FORMAT(grn.grntgl, '%Y-%m')", [dateFrom, dateTo]);
         for (const r of mRows) { const m = ensureMonth(String(r.month || '')); if (m) { m.grnInQty = Number(r.qty || 0); m.grnInValue = Number(r.val || 0); } }
-        const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty FROM m4_grn_detail d INNER JOIN m4_grn grn ON grn.grnid = d.\`' + fk + '\` WHERE COALESCE(grn.grnstatus,0) NOT IN (6,12) AND grn.grntgl >= ? AND grn.grntgl <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
+        const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty FROM m4_grn_detail d INNER JOIN m4_grn grn ON grn.grnid = d.\`' + fk + '\` WHERE COALESCE(grn.grnstatus,0) IN (2,3,4,7) AND grn.grntgl >= ? AND grn.grntgl <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
         for (const r of iRows) inflowByItem.set(Number(r.itemId || 0), Number(r.qty || 0));
         inflowSource = 'm4_grn_detail';
       } catch {}
@@ -5490,9 +5512,9 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
     const fk = pickColExact(ddColsA, ['iddo', 'doid']), qCol = pickColExact(ddColsA, ['jml', 'qty', 'jumlah']), itFk = pickColExact(ddColsA, ['idbarang', 'bid']), dtCol = pickColExact(dColsA, ['dotgl', 'dotglkirim']);
     if (dCols.has('doid') && dtCol && fk && qCol && itFk) {
       try {
-        const [mRows] = await conn.query("SELECT DATE_FORMAT(do_h.\`" + dtCol + "\`, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty FROM m5_do_detail d INNER JOIN m5_do do_h ON do_h.doid = d.\`" + fk + "\` WHERE COALESCE(do_h.dostatus,0) NOT IN (6,12) AND do_h.\`" + dtCol + "\` >= ? AND do_h.\`" + dtCol + "\` <= ? GROUP BY DATE_FORMAT(do_h.\`" + dtCol + "\`, '%Y-%m')", [dateFrom, dateTo]);
+        const [mRows] = await conn.query("SELECT DATE_FORMAT(do_h.\`" + dtCol + "\`, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty FROM m5_do_detail d INNER JOIN m5_do do_h ON do_h.doid = d.\`" + fk + "\` WHERE COALESCE(do_h.dostatus,0) IN (2,3,4,7) AND do_h.\`" + dtCol + "\` >= ? AND do_h.\`" + dtCol + "\` <= ? GROUP BY DATE_FORMAT(do_h.\`" + dtCol + "\`, '%Y-%m')", [dateFrom, dateTo]);
         for (const r of mRows) { const m = ensureMonth(String(r.month || '')); if (m) m.doOutQty = Number(r.qty || 0); }
-        const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty, COUNT(DISTINCT do_h.doid) AS freq, MAX(do_h.\`' + dtCol + '\`) AS lastDate FROM m5_do_detail d INNER JOIN m5_do do_h ON do_h.doid = d.\`' + fk + '\` WHERE COALESCE(do_h.dostatus,0) NOT IN (6,12) AND do_h.\`' + dtCol + '\` >= ? AND do_h.\`' + dtCol + '\` <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
+        const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty, COUNT(DISTINCT do_h.doid) AS freq, MAX(do_h.\`' + dtCol + '\`) AS lastDate FROM m5_do_detail d INNER JOIN m5_do do_h ON do_h.doid = d.\`' + fk + '\` WHERE COALESCE(do_h.dostatus,0) IN (2,3,4,7) AND do_h.\`' + dtCol + '\` >= ? AND do_h.\`' + dtCol + '\` <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
         for (const r of iRows) outflowByItem.set(Number(r.itemId || 0), { qty: Number(r.qty || 0), freq: Number(r.freq || 0), lastDate: fmtDate(r.lastDate) });
         outflowSource = 'm5_do_detail';
       } catch {}
@@ -5506,10 +5528,10 @@ async function queryMyErpPlusInventoryBi(conn, opts) {
     if (sCols.has('siid') && sCols.has('sitgl') && fk && qCol && itFk) {
       try {
         const vExpr = pCol ? 'COALESCE(d.\`' + qCol + '\`, 0) * COALESCE(d.\`' + pCol + '\`, 0) * ' + kurs : '0';
-        const [mRows] = await conn.query("SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty, COALESCE(SUM(" + vExpr + "), 0) AS val FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`" + fk + "\` WHERE COALESCE(si.sistatus,0) NOT IN (6,12) AND si.sitgl >= ? AND si.sitgl <= ? GROUP BY DATE_FORMAT(si.sitgl, '%Y-%m')", [dateFrom, dateTo]);
+        const [mRows] = await conn.query("SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS month, COALESCE(SUM(COALESCE(d.\`" + qCol + "\`, 0)), 0) AS qty, COALESCE(SUM(" + vExpr + "), 0) AS val FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`" + fk + "\` WHERE COALESCE(si.sistatus,0) IN (2,3,4,7) AND si.sitgl >= ? AND si.sitgl <= ? GROUP BY DATE_FORMAT(si.sitgl, '%Y-%m')", [dateFrom, dateTo]);
         for (const r of mRows) { const m = ensureMonth(String(r.month || '')); if (m) { m.siOutQty = Number(r.qty || 0); m.siOutValue = Number(r.val || 0); } }
         if (outflowSource === 'unavailable') {
-          const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty, COUNT(DISTINCT si.siid) AS freq, MAX(si.sitgl) AS lastDate FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + fk + '\` WHERE COALESCE(si.sistatus,0) NOT IN (6,12) AND si.sitgl >= ? AND si.sitgl <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
+          const [iRows] = await conn.query('SELECT d.\`' + itFk + '\` AS itemId, COALESCE(SUM(COALESCE(d.\`' + qCol + '\`, 0)), 0) AS qty, COUNT(DISTINCT si.siid) AS freq, MAX(si.sitgl) AS lastDate FROM m5_si_detail d INNER JOIN m5_si si ON si.siid = d.\`' + fk + '\` WHERE COALESCE(si.sistatus,0) IN (2,3,4,7) AND si.sitgl >= ? AND si.sitgl <= ? GROUP BY d.\`' + itFk + '\`', [dateFrom, dateTo]);
           for (const r of iRows) outflowByItem.set(Number(r.itemId || 0), { qty: Number(r.qty || 0), freq: Number(r.freq || 0), lastDate: fmtDate(r.lastDate) });
           outflowSource = 'm5_si_detail';
         }
@@ -5681,13 +5703,30 @@ async function queryMyErpPlusProductionBi(conn, opts) {
     return 'Biaya Produksi Lainnya';
   };
 
+  const m6TablesRaw = allTables.filter((t) => t.toLowerCase().startsWith('m6_'));
+  const tableRowEstMap = new Map();
+  if (m6TablesRaw.length > 0) {
+    try {
+      const [metaRows] = await conn.query(
+        "SELECT TABLE_NAME AS tbl, COALESCE(TABLE_ROWS, 0) AS estRows FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) LIKE 'm6_%'"
+      );
+      for (const r of metaRows) {
+        tableRowEstMap.set(String(r.tbl || '').toLowerCase(), Number(r.estRows || 0));
+      }
+    } catch {}
+  }
+
   const discoveredTables = [];
-  for (const tbl of allTables.filter((t) => t.toLowerCase().startsWith('m6_'))) {
+  for (const tbl of m6TablesRaw) {
     try {
       const cols = await getTableCols(conn, tbl);
-      const [cRows] = await conn.query('SELECT COUNT(*) AS cnt FROM \`' + tbl + '\`');
+      let rowCount = tableRowEstMap.get(tbl.toLowerCase()) || 0;
+      if (rowCount === 0) {
+        const [probeRows] = await conn.query('SELECT 1 AS hasRow FROM ' + tbl + ' LIMIT 1');
+        if (probeRows.length > 0) rowCount = 1;
+      }
       const dateColumn = pickBiColByRegex(cols, [/tgl$/, /tanggal/, /date$/, /tgltransaksi/, /tglmulai/]);
-      discoveredTables.push({ tableName: tbl, role: classifyM6(tbl), rowCount: Number(cRows[0] && cRows[0].cnt || 0), dateColumn, columns: cols });
+      discoveredTables.push({ tableName: tbl, role: classifyM6(tbl), rowCount, dateColumn, columns: cols });
     } catch {}
   }
 
@@ -5738,7 +5777,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
   const soTotalCol = pickBiColByRegex(soCols, [/^sototaltransaksi$/, /totaltransaksi/, /total$/]);
   const soKursCol = pickBiColByRegex(soCols, [/^sokurs$/, /kurs/]);
   const soCustCol = pickBiColByRegex(soCols, [/^socustomer$/, /^sokontak$/, /customer/, /kontak/, /idcontact/]);
-  const soStatusFilter = soStatusCol ? 'COALESCE(s.\`' + soStatusCol + '\`, 0) NOT IN (6, 12)' : '1 = 1';
+  const soStatusFilter = soStatusCol ? 'COALESCE(s.\`' + soStatusCol + '\`, 0) IN (2, 3, 4, 7)' : '1 = 1';
   const cIdCol = pickBiColByRegex(contactCols, [/^kid$/, /^cid$/, /^id$/]);
   const cNameCol = pickBiColByRegex(contactCols, [/^knama$/, /^cnama$/, /nama/]);
 
@@ -5771,7 +5810,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
   if (woTable && woTable.dateColumn && woTable.rowCount > 0) {
     const cols = woTable.columns, dateCol = woTable.dateColumn;
     const idCol = pickBiColByRegex(cols, [/id$/, /^id/]);
-    const docNoCol = pickBiColByRegex(cols, [/notransaksi/, /nomor/, /kode/, /no_/]);
+    const docNoCol = pickBiColByRegex(cols, [/notransaksi/, /nobukti/, /nodok/, /^(wo|spk|mo|prod)no$/, /nomor/, /^no_/]) || cols.find((c) => /kode/i.test(c) && !/cabang|branch|gudang|divisi|comp|perusahaan|matauang|curr|valuta|status|tipe|jenis/i.test(c)) || null;
     const statusCol = pickBiColByRegex(cols, [/status$/]);
     const isCloseCol = pickBiColByRegex(cols, [/isclose/, /close$/]);
     const targetDateCol = pickBiColByRegex(cols, [/tglselesai/, /tgltarget/, /tgldipenuhi/, /duedate/, /deadline/]);
@@ -5781,7 +5820,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
     const itemCol = pickBiColByRegex(cols, [/idbarang/, /iditem/, /^bid$/]);
     const woSoIdCol = pickBiColByRegex(cols, [/idso$/, /soid$/, /woidso/, /spkidso/, /id_so$/, /idorder/]);
     const woSoNoCol = pickBiColByRegex(cols, [/noso$/, /so_no/, /refso/, /soref/, /notransaksiso/]);
-    const statusFilter = statusCol ? 'COALESCE(h.\`' + statusCol + '\`, 0) NOT IN (6, 12)' : '1 = 1';
+    const statusFilter = statusCol ? 'COALESCE(h.\`' + statusCol + '\`, 0) IN (2, 3, 4, 7)' : '1 = 1';
     const closeCond = isCloseCol ? 'COALESCE(h.\`' + isCloseCol + '\`, 0) = 1' : '0 = 1';
     const detailTbl = discoveredTables.find((t) => t.tableName.toLowerCase() === woTable.tableName.toLowerCase() + '_detail' || t.tableName.toLowerCase() === woTable.tableName.toLowerCase() + 'detail');
 
@@ -5791,7 +5830,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
         (statusCol ? 'SUM(CASE WHEN COALESCE(h.\`' + statusCol + '\`,0) = 4 THEN 1 ELSE 0 END)' : '0') + ' AS woCompleteOnly, ' +
         (statusCol ? 'SUM(CASE WHEN COALESCE(h.\`' + statusCol + '\`,0) IN (4,7) OR ' + closeCond + ' THEN 1 ELSE 0 END)' : '0') + ' AS woComplete, ' +
         (statusCol ? 'SUM(CASE WHEN COALESCE(h.\`' + statusCol + '\`,0) = 3 AND NOT (' + closeCond + ') THEN 1 ELSE 0 END)' : '0') + ' AS woInProgress, ' +
-        (statusCol ? 'SUM(CASE WHEN COALESCE(h.\`' + statusCol + '\`,0) IN (0,1,2) AND NOT (' + closeCond + ') THEN 1 ELSE 0 END)' : 'COUNT(*)') + ' AS woOpen, ' +
+        (statusCol ? 'SUM(CASE WHEN COALESCE(h.\`' + statusCol + '\`,0) = 2 AND NOT (' + closeCond + ') THEN 1 ELSE 0 END)' : 'COUNT(*)') + ' AS woOpen, ' +
         (planQtyCol ? 'COALESCE(SUM(COALESCE(h.\`' + planQtyCol + '\`, 0)), 0)' : '0') + ' AS plannedQty, ' +
         (actualQtyCol ? 'COALESCE(SUM(COALESCE(h.\`' + actualQtyCol + '\`, 0)), 0)' : '0') + ' AS actualQty, ' +
         (rejectQtyCol ? 'COALESCE(SUM(COALESCE(h.\`' + rejectQtyCol + '\`, 0)), 0)' : '0') +
@@ -5873,7 +5912,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
       if (statusCol) {
         const itJoin = hasItem && itemCol ? 'LEFT JOIN m1_item it ON it.bid = h.\`' + itemCol + '\`' : '';
         const [opRows] = await conn.query(
-          'SELECT ' + (docNoCol ? "COALESCE(NULLIF(TRIM(h.\`" + docNoCol + "\`), ''), '-')" : "'-'") + ' AS docNo, h.\`' + dateCol + '\` AS docDate, ' + (targetDateCol ? 'h.\`' + targetDateCol + '\`' : 'NULL') + ' AS targetDate, ' + (hasItem && itemCol ? "COALESCE(NULLIF(TRIM(it.bnama), ''), '-')" : "'-'") + ' AS itemName, ' + (planQtyCol ? 'COALESCE(h.\`' + planQtyCol + '\`, 0)' : '0') + ' AS plannedQty, ' + (actualQtyCol ? 'COALESCE(h.\`' + actualQtyCol + '\`, 0)' : '0') + ' AS actualQty, COALESCE(h.\`' + statusCol + '\`, 0) AS statusCode, GREATEST(0, DATEDIFF(CURDATE(), h.\`' + dateCol + '\`)) AS ageDays FROM \`' + woTable.tableName + '\` h ' + itJoin + ' WHERE COALESCE(h.\`' + statusCol + '\`,0) IN (0,1,2,3) AND NOT (' + closeCond + ') AND h.\`' + dateCol + '\` >= ? AND h.\`' + dateCol + '\` <= ? ORDER BY h.\`' + dateCol + '\` ASC LIMIT 40',
+          'SELECT ' + (docNoCol ? "COALESCE(NULLIF(TRIM(h.\`" + docNoCol + "\`), ''), '-')" : "'-'") + ' AS docNo, h.\`' + dateCol + '\` AS docDate, ' + (targetDateCol ? 'h.\`' + targetDateCol + '\`' : 'NULL') + ' AS targetDate, ' + (hasItem && itemCol ? "COALESCE(NULLIF(TRIM(it.bnama), ''), '-')" : "'-'") + ' AS itemName, ' + (planQtyCol ? 'COALESCE(h.\`' + planQtyCol + '\`, 0)' : '0') + ' AS plannedQty, ' + (actualQtyCol ? 'COALESCE(h.\`' + actualQtyCol + '\`, 0)' : '0') + ' AS actualQty, COALESCE(h.\`' + statusCol + '\`, 0) AS statusCode, GREATEST(0, DATEDIFF(CURDATE(), h.\`' + dateCol + '\`)) AS ageDays FROM \`' + woTable.tableName + '\` h ' + itJoin + ' WHERE COALESCE(h.\`' + statusCol + '\`,0) IN (2,3) AND NOT (' + closeCond + ') AND h.\`' + dateCol + '\` >= ? AND h.\`' + dateCol + '\` <= ? ORDER BY h.\`' + dateCol + '\` ASC LIMIT 40',
           [dateFrom, dateTo]
         );
         for (const r of opRows) {
@@ -5888,7 +5927,7 @@ async function queryMyErpPlusProductionBi(conn, opts) {
     const statusCol = pickBiColByRegex(cols, [/status$/]);
     const goodCol = pickBiColByRegex(cols, [/jmlok/, /jmlbagus/, /jmljadi/, /jmlhasil/, /qtygood/, /jml$/, /qty$/]);
     const rejCol = pickBiColByRegex(cols, [/reject/, /scrap/, /rusak/, /afkir/, /cacat/, /gagal/]);
-    const statusFilter = statusCol ? 'COALESCE(o.\`' + statusCol + '\`,0) NOT IN (6,12)' : '1=1';
+    const statusFilter = statusCol ? 'COALESCE(o.\`' + statusCol + '\`,0) IN (2,3,4,7)' : '1=1';
     try {
       const [oRows] = await conn.query(
         "SELECT DATE_FORMAT(o.\`" + dateCol + "\`, '%Y-%m') AS month, COUNT(*) AS docCount, " + (goodCol ? 'COALESCE(SUM(COALESCE(o.\`' + goodCol + '\`, 0)), 0)' : '0') + ' AS goodQty, ' + (rejCol ? 'COALESCE(SUM(COALESCE(o.\`' + rejCol + '\`, 0)), 0)' : '0') + " AS rejectQty FROM \`" + outputTable.tableName + "\` o WHERE " + statusFilter + " AND o.\`" + dateCol + "\` >= ? AND o.\`" + dateCol + "\` <= ? GROUP BY DATE_FORMAT(o.\`" + dateCol + "\`, '%Y-%m')",
@@ -6013,8 +6052,8 @@ const server = http.createServer(async (req, res) => {
           const { isPhysicalSql } = buildIntransitSqlParts(caps.hasWarehouse, whColsHealth);
           const whJoinHealth = caps.hasWarehouse ? 'LEFT JOIN m1_warehouse w ON w.wkode = s.kgudang' : '';
           const baseHealthFilter = (itemColsHealth.some((c) => c.toLowerCase() === 'bjenis')
-            ? "i.baktif = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
-            : 'i.baktif = 1') + ' AND ' + isPhysicalSql;
+            ? "COALESCE(i.baktif, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+            : 'COALESCE(i.baktif, 0) = 1') + ' AND ' + isPhysicalSql;
           const [cnt] = await conn.query(
             'SELECT COUNT(*) AS total FROM m1_item_stock_warehouse s INNER JOIN m1_item i ON i.bid = s.idbarang ' + whJoinHealth + ' WHERE ' + baseHealthFilter
           );
@@ -6028,6 +6067,7 @@ const server = http.createServer(async (req, res) => {
           } catch {}
           return {
             connected: true,
+            bridgeVersion: BRIDGE_VERSION,
             stockMode: 'myerpplus',
             purchasingSupported: caps.hasPurchasing || caps.hasFinance,
             salesSupported: caps.hasSales,
@@ -6054,6 +6094,7 @@ const server = http.createServer(async (req, res) => {
           }
           return {
             connected: true,
+            bridgeVersion: BRIDGE_VERSION,
             stockMode: 'custom',
             purchasingSupported: caps.hasPurchasing || caps.hasFinance,
             salesSupported: caps.hasSales,
@@ -6079,6 +6120,7 @@ const server = http.createServer(async (req, res) => {
           } catch {}
           return {
             connected: false,
+            bridgeVersion: BRIDGE_VERSION,
             purchasingSupported: caps.hasPurchasing || caps.hasFinance,
             salesSupported: caps.hasSales,
             financeSupported: caps.hasFinance,
@@ -6124,10 +6166,10 @@ const server = http.createServer(async (req, res) => {
 
         const m = await detectCustomColumns(conn);
         const viewSql = '\`' + m.viewName + '\`';
-        const activeCol = m.allColumns.find((c) => c.toLowerCase() === 'baktif' || c.toLowerCase() === 'aktif');
+        const activeCol = m.allColumns.find((c) => ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif'].includes(c.toLowerCase()));
         const jenisCol = m.allColumns.find((c) => c.toLowerCase() === 'bjenis');
         const baseConds = [];
-        if (activeCol) baseConds.push('\`' + activeCol + '\` = 1');
+        if (activeCol) baseConds.push('COALESCE(\`' + activeCol + '\`, 0) = 1');
         if (jenisCol) baseConds.push("UPPER(TRIM(COALESCE(\`" + jenisCol + "\`, ''))) = 'P'");
         if (m.warehouseCol) {
           const whNorm = "LOWER(REPLACE(REPLACE(COALESCE(\`" + m.warehouseCol + "\`, ''), ' ', ''), '-', ''))";
@@ -6431,8 +6473,8 @@ const server = http.createServer(async (req, res) => {
           const itemCols = await getTableCols(conn, 'm1_item');
           const hasBjenis = itemCols.some((c) => c.toLowerCase() === 'bjenis');
           const itemCond = hasBjenis
-            ? "i.baktif = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
-            : 'i.baktif = 1';
+            ? "COALESCE(i.baktif, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+            : 'COALESCE(i.baktif, 0) = 1';
           const [aggRows] = await conn.query(
             "SELECT TRIM(COALESCE(s.kgudang, '')) AS kgudang, COUNT(*) AS skuCount, COALESCE(SUM(s.stok), 0) AS totalQty, SUM(CASE WHEN COALESCE(s.stok, 0) <= 0 THEN 1 ELSE 0 END) AS zeroStockCount FROM m1_item_stock_warehouse s INNER JOIN m1_item i ON i.bid = s.idbarang WHERE " +
               itemCond +
@@ -6518,7 +6560,460 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
-    return sendJson(res, 404, { error: 'Endpoint tidak ditemukan. Gunakan /health, /stock, /warehouses, /purchasing, /sales, /finance, /assets, /employees, /pending-transactions, atau /users-access.' });
+    if (req.method === 'GET' && url.pathname === '/executive-pulse') {
+      const dateFrom = clampActiveDateFrom((url.searchParams.get('dateFrom') || '').trim());
+      const dateTo = /^\\d{4}-\\d{2}-\\d{2}$/.test(url.searchParams.get('dateTo') || '')
+        ? url.searchParams.get('dateTo')
+        : new Date().toISOString().slice(0, 10);
+
+      const data = await withReadOnlyConn(async (conn) => {
+        const caps = await detectMyErpPlusTables(conn);
+        let sales = null;
+        let purchasing = null;
+        let stock = null;
+
+        if (caps.hasSales) {
+          try {
+            const sRes = await queryMyErpPlusSales(conn, { search: '', dateFrom, dateTo, limit: 15 }, caps);
+            sales = {
+              revenue: Number(sRes.kpi.totalRevenue || 0),
+              invoiceCount: Number(sRes.kpi.invoiceCount || 0),
+              paid: Number(sRes.kpi.totalPaid || 0),
+              receivable: Number(sRes.kpi.totalReceivable || 0),
+              unpaidCount: Number(sRes.kpi.unpaidInvoiceCount || 0),
+              overdueAmount: Number(sRes.kpi.overdueAmount || 0),
+              overdueCount: Number(sRes.kpi.overdueInvoiceCount || 0),
+              collectionRatePct: sRes.kpi.totalRevenue > 0 ? (sRes.kpi.totalPaid / sRes.kpi.totalRevenue) * 100 : 0,
+            };
+          } catch {}
+        }
+
+        if (caps.hasPurchasing || caps.hasFinance) {
+          try {
+            const pRes = await queryMyErpPlusPurchasing(conn, { search: '', dateFrom, dateTo, limit: 15 }, caps);
+            purchasing = {
+              netPurchase: Number(pRes.kpi.glNetPurchase || pRes.kpi.riTotalIdr || 0),
+              apTotal: Number(pRes.kpi.apSubLedgerTotalIdr || pRes.kpi.apJournalTotal || 0),
+              apUnpaidCount: Number(pRes.kpi.apUnpaidInvoiceCount || 0),
+              apOverdueAmount: Number(pRes.kpi.apOverdueAmountIdr || 0),
+              apOverdueCount: Number(pRes.kpi.apOverdueInvoiceCount || 0),
+              poOutstandingCount: Number(pRes.kpi.poOutstandingCount || 0),
+            };
+          } catch {}
+        }
+
+        if (caps.hasStock) {
+          try {
+            const itemCols = await getTableCols(conn, 'm1_item');
+            const whCols = caps.hasWarehouse ? await getTableCols(conn, 'm1_warehouse') : [];
+            const hasBjenis = itemCols.some((c) => c.toLowerCase() === 'bjenis');
+            const itemActiveCol = itemCols.find((c) => ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif'].includes(c.toLowerCase())) || 'baktif';
+            const { isPhysicalSql } = buildIntransitSqlParts(caps.hasWarehouse, whCols);
+            const whJoin = caps.hasWarehouse ? 'LEFT JOIN m1_warehouse w ON w.wkode = s.kgudang' : '';
+            const itemFilter = hasBjenis
+              ? "COALESCE(i.\`" + itemActiveCol + "\`, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+              : 'COALESCE(i.\`' + itemActiveCol + '\`, 0) = 1';
+            const [stAgg] = await conn.query(
+              'SELECT COUNT(*) AS totalActiveSkus, COALESCE(SUM(s.stok), 0) AS totalQty, SUM(CASE WHEN COALESCE(s.stok, 0) <= 0 THEN 1 ELSE 0 END) AS zeroStockCount, SUM(CASE WHEN COALESCE(s.stok, 0) > 0 AND COALESCE(s.stok, 0) <= 5 THEN 1 ELSE 0 END) AS lowStockCount, COUNT(DISTINCT s.kgudang) AS warehouseCount ' +
+              'FROM m1_item_stock_warehouse s INNER JOIN m1_item i ON i.bid = s.idbarang ' + whJoin + ' WHERE ' + itemFilter + ' AND ' + isPhysicalSql
+            );
+            const row = stAgg[0] || {};
+            stock = {
+              totalActiveSkus: Number(row.totalActiveSkus || 0),
+              totalQty: Number(row.totalQty || 0),
+              zeroStockCount: Number(row.zeroStockCount || 0),
+              lowStockCount: Number(row.lowStockCount || 0),
+              warehouseCount: Number(row.warehouseCount || 0),
+            };
+          } catch {}
+        }
+
+        return {
+          connected: true,
+          source: 'bridge_native',
+          periodLabel: dateFrom + ' → ' + dateTo,
+          dateFrom,
+          dateTo,
+          sales,
+          purchasing,
+          stock,
+          fetchedAt: new Date().toISOString(),
+        };
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/doc-detail') {
+      const docType = String(url.searchParams.get('type') || '').trim().toLowerCase();
+      const docId = Number(url.searchParams.get('id')) || 0;
+      const docNo = String(url.searchParams.get('docNo') || '').trim().slice(0, 80);
+      const DOC_MAP = {
+        si: { label: 'Faktur Penjualan (SI)', table: 'm5_si', detail: 'm5_si_detail', cType: 'customer', pfx: 'si', fk: ['idsi', 'siid'] },
+        so: { label: 'Sales Order (SO)', table: 'm5_so', detail: 'm5_so_detail', cType: 'customer', pfx: 'so', fk: ['idso', 'soid'] },
+        do: { label: 'Surat Jalan (DO)', table: 'm5_do', detail: 'm5_do_detail', cType: 'customer', pfx: 'do', fk: ['iddo', 'doid'] },
+        sr: { label: 'Retur Penjualan (SR)', table: 'm5_sr', detail: 'm5_sr_detail', cType: 'customer', pfx: 'sr', fk: ['idsr', 'srid'] },
+        po: { label: 'Purchase Order (PO)', table: 'm4_po', detail: 'm4_po_detail', cType: 'supplier', pfx: 'po', fk: ['idpo', 'poid'] },
+        grn: { label: 'Goods Receipt Note (GRN)', table: 'm4_grn', detail: 'm4_grn_detail', cType: 'supplier', pfx: 'grn', fk: ['idgrn', 'grnid'] },
+        ri: { label: 'Faktur Pembelian (RI)', table: 'm4_ri', detail: 'm4_ri_detail', cType: 'supplier', pfx: 'ri', fk: ['idri', 'riid'] },
+        pr: { label: 'Purchase Request (PR)', table: 'm4_pr', detail: 'm4_pr_detail', cType: 'internal', pfx: 'pr', fk: ['idpr', 'prid'] },
+      };
+      const meta = DOC_MAP[docType];
+      if (!meta) return sendJson(res, 400, { error: 'Jenis dokumen tidak valid.' });
+      if (!docId && !docNo) return sendJson(res, 400, { error: 'ID atau nomor dokumen wajib diisi.' });
+
+      const data = await withReadOnlyConn(async (conn) => {
+        const hdrCols = await getTableCols(conn, meta.table);
+        const p = meta.pfx;
+        const idCol = pickColExact(hdrCols, [p + 'id', 'id']) || hdrCols[0];
+        const noCol = pickColExact(hdrCols, [p + 'no', 'notransaksi', 'docno']) || idCol;
+        const dateCol = pickColExact(hdrCols, [p + 'tgl', 'tanggal']);
+        const dueCol = pickColExact(hdrCols, [p + 'jatuhtempo', p + 'jtempo', p + 'tglkirim', p + 'tglbutuh', 'jatuhtempo']);
+        const contactFk = pickColExact(hdrCols, [p + 'kontak', 'idkontak']);
+        const whCol = pickColExact(hdrCols, [p + 'gudang', 'kgudang', 'gudang']);
+        const totalCol = pickColExact(hdrCols, [p + 'total', p + 'grandtotal', 'total']);
+        const subCol = pickColExact(hdrCols, [p + 'subtotal', p + 'dpp', 'subtotal']);
+        const taxCol = pickColExact(hdrCols, [p + 'ppn', p + 'tax', 'ppn']);
+        const paidCol = pickColExact(hdrCols, [p + 'bayar', p + 'terbayar', 'paid']);
+        const statCol = pickColExact(hdrCols, [p + 'status', 'status']);
+        const noteCol = pickColExact(hdrCols, [p + 'keterangan', p + 'note', 'keterangan']);
+        const kursCol = pickColExact(hdrCols, [p + 'kurs', 'kurs']);
+        const currCol = pickColExact(hdrCols, [p + 'matauang', 'matauang', 'currency']);
+        const refCol = pickColExact(hdrCols, [p + 'noref', p + 'refno', 'noref']);
+        const salesFk = pickColExact(hdrCols, ['sisalesman', 'sosalesman', 'idsalesman', 'salesman']);
+
+        const whereSql = docId > 0 ? 'h.\`' + idCol + '\` = ?' : 'TRIM(h.\`' + noCol + '\`) = ?';
+        const [hdrRows] = await conn.query('SELECT h.* FROM \`' + meta.table + '\` h WHERE ' + whereSql + ' LIMIT 1', [docId > 0 ? docId : docNo]);
+        const hdr = hdrRows[0];
+        if (!hdr) throw new Error('Dokumen ' + meta.label + ' tidak ditemukan.');
+
+        const resolvedId = Number(hdr[idCol] || docId || 0);
+        const resolvedNo = String(hdr[noCol] || docNo || ('#' + resolvedId)).trim();
+        const kurs = kursCol && Number(hdr[kursCol]) > 0 ? Number(hdr[kursCol]) : 1;
+
+        let contactName = '-';
+        const contactId = contactFk ? Number(hdr[contactFk] || 0) : 0;
+        if (contactId > 0) {
+          try {
+            const [cr] = await conn.query('SELECT knama FROM m1_contact WHERE kid = ? LIMIT 1', [contactId]);
+            if (cr[0]?.knama) contactName = String(cr[0].knama).trim();
+          } catch {}
+        }
+
+        let salesmanName = '';
+        const salesId = salesFk ? Number(hdr[salesFk] || 0) : 0;
+        if (salesId > 0) {
+          try {
+            const [sr] = await conn.query('SELECT knama FROM m1_contact WHERE kid = ? LIMIT 1', [salesId]);
+            if (sr[0]?.knama) salesmanName = String(sr[0].knama).trim();
+          } catch {}
+        }
+
+        let warehouse = whCol ? String(hdr[whCol] || '').trim() : '';
+        if (warehouse) {
+          try {
+            const [wr] = await conn.query('SELECT wnama FROM m1_warehouse WHERE wkode = ? LIMIT 1', [warehouse]);
+            if (wr[0]?.wnama) warehouse = String(wr[0].wnama).trim();
+          } catch {}
+        }
+
+        const items = [];
+        try {
+          const detCols = await getTableCols(conn, meta.detail);
+          const fkCol = pickColExact(detCols, meta.fk);
+          const itemFkCol = pickColExact(detCols, ['idbarang', 'bid', 'itemid']);
+          const qtyCol = pickColExact(detCols, ['jumlah', 'qty', 'djumlah', 'qtyorder', 'qtykirim', 'qtyterima']);
+          const unitCol = pickColExact(detCols, ['satuan', 'dsatuan', 'unit']);
+          const priceCol = pickColExact(detCols, ['harga', 'dharga', 'price', 'hargasatuan']);
+          const discCol = pickColExact(detCols, ['diskon', 'ddiskon', 'disc', 'diskonrp']);
+          const lineTotalCol = pickColExact(detCols, ['subtotal', 'dsubtotal', 'jumlahharga', 'total', 'dtotal']);
+          const lineNoteCol = pickColExact(detCols, ['keterangan', 'dketerangan', 'catatan']);
+          if (fkCol && resolvedId > 0) {
+            const itemJoin = itemFkCol ? 'LEFT JOIN m1_item i ON i.bid = d.\`' + itemFkCol + '\`' : '';
+            const itemSel = itemFkCol
+              ? "COALESCE(i.bkode, '') AS _itemCode, COALESCE(i.bnama, '') AS _itemName, COALESCE(i.bsatuan, '') AS _itemUnit"
+              : "'' AS _itemCode, '' AS _itemName, '' AS _itemUnit";
+            const [detRows] = await conn.query(
+              'SELECT d.*, ' + itemSel + ' FROM \`' + meta.detail + '\` d ' + itemJoin + ' WHERE d.\`' + fkCol + '\` = ? LIMIT 200',
+              [resolvedId]
+            );
+            detRows.forEach((r, idx) => {
+              const qty = qtyCol ? Number(r[qtyCol] || 0) : 0;
+              const unitPrice = priceCol ? Number(r[priceCol] || 0) * kurs : 0;
+              const discount = discCol ? Number(r[discCol] || 0) * kurs : 0;
+              const subtotal = lineTotalCol ? Number(r[lineTotalCol] || 0) * kurs : Math.max(0, qty * unitPrice - discount);
+              items.push({
+                lineNo: idx + 1,
+                itemCode: String(r._itemCode || (itemFkCol ? r[itemFkCol] : '') || '-').trim(),
+                itemName: String(r._itemName || (lineNoteCol ? r[lineNoteCol] : '') || ('Item #' + (idx + 1))).trim(),
+                qty,
+                unit: String((unitCol && r[unitCol]) || r._itemUnit || 'Pcs').trim(),
+                unitPrice,
+                discount,
+                subtotal,
+                notes: lineNoteCol && r[lineNoteCol] ? String(r[lineNoteCol]).trim() : undefined,
+              });
+            });
+          }
+        } catch {}
+
+        const rawTotal = totalCol ? Number(hdr[totalCol] || 0) * kurs : items.reduce((s, it) => s + it.subtotal, 0);
+        const rawSub = subCol ? Number(hdr[subCol] || 0) * kurs : items.reduce((s, it) => s + it.subtotal, 0);
+        const rawTax = taxCol ? Number(hdr[taxCol] || 0) * kurs : Math.max(0, rawTotal - rawSub);
+        const rawPaid = paidCol ? Number(hdr[paidCol] || 0) * kurs : undefined;
+        const statusCode = statCol ? Number(hdr[statCol] || 0) : 0;
+
+        return {
+          type: docType,
+          typeLabel: meta.label,
+          id: resolvedId,
+          docNo: resolvedNo,
+          refNo: refCol && hdr[refCol] ? String(hdr[refCol]).trim() : undefined,
+          date: dateCol ? fmtDate(hdr[dateCol]) : '',
+          dueDate: dueCol ? fmtDate(hdr[dueCol]) : undefined,
+          contactType: meta.cType,
+          contactId: contactId || undefined,
+          contactName,
+          salesmanName: salesmanName || undefined,
+          warehouse: warehouse || '-',
+          currency: currCol && hdr[currCol] ? String(hdr[currCol]).trim() : 'IDR',
+          kurs,
+          statusCode,
+          statusLabel: statusLabel(statusCode),
+          subtotal: rawSub,
+          tax: rawTax,
+          total: rawTotal,
+          paid: rawPaid,
+          balance: rawPaid !== undefined ? Math.max(0, rawTotal - rawPaid) : undefined,
+          notes: noteCol && hdr[noteCol] ? String(hdr[noteCol]).trim() : undefined,
+          items,
+          linkedDocs: [],
+          fetchedAt: new Date().toISOString(),
+        };
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/contact-profile') {
+      const contactType = url.searchParams.get('type') === 'supplier' ? 'supplier' : 'customer';
+      const name = String(url.searchParams.get('name') || '').trim().slice(0, 140);
+      const id = Number(url.searchParams.get('id')) || 0;
+      if (!name && !id) return sendJson(res, 400, { error: 'Nama atau ID kontak wajib diisi.' });
+
+      const data = await withReadOnlyConn(async (conn) => {
+        const cCols = await getTableCols(conn, 'm1_contact');
+        const idCol = pickColExact(cCols, ['kid', 'id']) || 'kid';
+        const codeCol = pickColExact(cCols, ['kkode', 'kode']);
+        const nameCol = pickColExact(cCols, ['knama', 'nama']) || 'knama';
+        const phoneCol = pickColExact(cCols, ['ktelp', 'khp', 'telepon', 'phone', 'ktelepon']);
+        const emailCol = pickColExact(cCols, ['kemail', 'email']);
+        const addrCol = pickColExact(cCols, ['kalamat', 'alamat', 'address']);
+
+        const [cRows] = await conn.query(
+          id > 0
+            ? 'SELECT * FROM m1_contact WHERE \`' + idCol + '\` = ? LIMIT 1'
+            : 'SELECT * FROM m1_contact WHERE LOWER(TRIM(\`' + nameCol + '\`)) = LOWER(?) OR \`' + nameCol + '\` LIKE ? ORDER BY CASE WHEN LOWER(TRIM(\`' + nameCol + '\`)) = LOWER(?) THEN 0 ELSE 1 END LIMIT 1',
+          id > 0 ? [id] : [name, '%' + name + '%', name]
+        );
+        const contact = cRows[0];
+        const resolvedId = contact ? Number(contact[idCol] || 0) : id;
+        const resolvedName = contact ? String(contact[nameCol] || name).trim() : name;
+
+        const tbl = contactType === 'customer' ? 'm5_si' : 'm4_ri';
+        const pfx = contactType === 'customer' ? 'si' : 'ri';
+        const docType = contactType === 'customer' ? 'si' : 'ri';
+
+        const recentDocs = [];
+        let invoiceCount = 0, totalVolume = 0, totalPaid = 0, openBalance = 0, overdueCount = 0, overdueAmount = 0;
+
+        if (resolvedId > 0) {
+          try {
+            const dCols = await getTableCols(conn, tbl);
+            const docIdCol = pickColExact(dCols, [pfx + 'id', 'id']) || (pfx + 'id');
+            const docNoCol = pickColExact(dCols, [pfx + 'no', 'notransaksi']) || docIdCol;
+            const docDateCol = pickColExact(dCols, [pfx + 'tgl', 'tanggal']) || (pfx + 'tgl');
+            const docDueCol = pickColExact(dCols, [pfx + 'jatuhtempo', pfx + 'jtempo', 'jatuhtempo']);
+            const fkCol = pickColExact(dCols, [pfx + 'kontak', 'idkontak']) || (pfx + 'kontak');
+            const totCol = pickColExact(dCols, [pfx + 'total', pfx + 'grandtotal', 'total']) || (pfx + 'total');
+            const paidCol = pickColExact(dCols, [pfx + 'bayar', pfx + 'terbayar', 'paid']);
+            const statCol = pickColExact(dCols, [pfx + 'status', 'status']);
+            const kursCol = pickColExact(dCols, [pfx + 'kurs', 'kurs']);
+            const kursExpr = kursCol ? 'COALESCE(NULLIF(\`' + kursCol + '\`, 0), 1)' : '1';
+            const statusWhere = statCol ? 'AND COALESCE(\`' + statCol + '\`, 0) NOT IN (6, 12)' : '';
+            const [rows] = await conn.query(
+              'SELECT \`' + docIdCol + '\` AS id, \`' + docNoCol + '\` AS docNo, \`' + docDateCol + '\` AS docDate, ' +
+              (docDueCol ? '\`' + docDueCol + '\`' : 'NULL') + ' AS dueDate, COALESCE(\`' + totCol + '\`, 0) * ' + kursExpr + ' AS totalIdr, ' +
+              (paidCol ? 'COALESCE(\`' + paidCol + '\`, 0) * ' + kursExpr : '0') + ' AS paidIdr, ' +
+              (statCol ? 'COALESCE(\`' + statCol + '\`, 0)' : '0') + ' AS statusCode FROM \`' + tbl + '\` WHERE \`' + fkCol + '\` = ? ' + statusWhere +
+              ' ORDER BY \`' + docDateCol + '\` DESC, \`' + docIdCol + '\` DESC LIMIT 50',
+              [resolvedId]
+            );
+            const todayStr = new Date().toISOString().slice(0, 10);
+            for (const r of rows) {
+              const total = Number(r.totalIdr || 0);
+              const paid = Number(r.paidIdr || 0);
+              const balance = Math.max(0, total - paid);
+              const dueDate = fmtDate(r.dueDate);
+              const isOverdue = balance > 1 && Boolean(dueDate && dueDate < todayStr);
+              invoiceCount += 1; totalVolume += total; totalPaid += paid; openBalance += balance;
+              if (isOverdue) { overdueCount += 1; overdueAmount += balance; }
+              recentDocs.push({
+                type: docType,
+                id: Number(r.id || 0),
+                docNo: String(r.docNo || '').trim(),
+                date: fmtDate(r.docDate),
+                dueDate: dueDate || undefined,
+                total,
+                paid,
+                balance,
+                isOverdue,
+                statusLabel: statusLabel(Number(r.statusCode || 0)),
+              });
+            }
+          } catch {}
+        }
+
+        return {
+          contactType,
+          contactId: resolvedId,
+          code: contact && codeCol ? String(contact[codeCol] || '').trim() : '',
+          name: resolvedName,
+          phone: contact && phoneCol ? String(contact[phoneCol] || '').trim() : '',
+          email: contact && emailCol ? String(contact[emailCol] || '').trim() : '',
+          address: contact && addrCol ? String(contact[addrCol] || '').trim() : '',
+          summary: {
+            invoiceCount,
+            totalVolume,
+            totalPaid,
+            openBalance,
+            overdueCount,
+            overdueAmount,
+            paymentRatePct: totalVolume > 0 ? (totalPaid / totalVolume) * 100 : 0,
+          },
+          recentDocs: recentDocs.slice(0, 25),
+          fetchedAt: new Date().toISOString(),
+        };
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/global-search') {
+      const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+      const limit = Math.max(3, Math.min(25, Number(url.searchParams.get('limit')) || 12));
+      if (q.length < 2) return sendJson(res, 200, { query: q, hits: [], fetchedAt: new Date().toISOString() });
+
+      const data = await withReadOnlyConn(async (conn) => {
+        const caps = await detectMyErpPlusTables(conn);
+        const like = '%' + q + '%';
+        const hits = [];
+
+        if (caps.hasStock) {
+          try {
+            const itemCols = await getTableCols(conn, 'm1_item');
+            const hasBjenis = itemCols.some((c) => c.toLowerCase() === 'bjenis');
+            const itemActiveCol = itemCols.find((c) => ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif'].includes(c.toLowerCase())) || 'baktif';
+            const activeCond = hasBjenis
+              ? "COALESCE(i.\`" + itemActiveCol + "\`, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+              : 'COALESCE(i.\`' + itemActiveCol + '\`, 0) = 1';
+            const [rows] = await conn.query(
+              "SELECT i.bid, i.bkode, i.bnama, COALESCE(i.bsatuan, 'Pcs') AS bsatuan, COALESCE(SUM(CASE WHEN LOWER(REPLACE(REPLACE(COALESCE(s.kgudang, ''), ' ', ''), '-', '')) NOT LIKE '%intransit%' THEN s.stok ELSE 0 END), 0) AS totalQty " +
+              'FROM m1_item i LEFT JOIN m1_item_stock_warehouse s ON s.idbarang = i.bid WHERE ' + activeCond + ' AND (i.bkode LIKE ? OR i.bnama LIKE ?) ' +
+              'GROUP BY i.bid, i.bkode, i.bnama, i.bsatuan ORDER BY i.bnama ASC LIMIT 6',
+              [like, like]
+            );
+            for (const r of rows) {
+              hits.push({
+                category: 'stock',
+                id: Number(r.bid || 0),
+                title: String(r.bkode || '').trim() + ' · ' + String(r.bnama || '').trim(),
+                subtitle: 'Stok Barang Aktif (Gudang Fisik)',
+                meta: Number(r.totalQty || 0).toLocaleString('id-ID') + ' ' + String(r.bsatuan || 'Pcs'),
+              });
+            }
+          } catch {}
+        }
+
+        if (caps.hasSales) {
+          try {
+            const [siRows] = await conn.query(
+              "SELECT si.siid, si.sino, si.sitgl, si.sitotal, COALESCE(c.knama, '-') AS cust FROM m5_si si LEFT JOIN m1_contact c ON c.kid = si.sikontak WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND (si.sino LIKE ? OR c.knama LIKE ?) ORDER BY si.sitgl DESC LIMIT 5",
+              [like, like]
+            );
+            for (const r of siRows) {
+              hits.push({
+                category: 'sales_invoice',
+                id: Number(r.siid || 0),
+                docType: 'si',
+                title: String(r.sino || '').trim(),
+                subtitle: String(r.cust || '-').trim(),
+                meta: fmtDate(r.sitgl) + ' · Rp ' + Math.round(Number(r.sitotal || 0)).toLocaleString('id-ID'),
+                amount: Number(r.sitotal || 0),
+              });
+            }
+          } catch {}
+          try {
+            const [soRows] = await conn.query(
+              "SELECT so.soid, so.sono, so.sotgl, so.sototal, COALESCE(c.knama, '-') AS cust FROM m5_so so LEFT JOIN m1_contact c ON c.kid = so.sokontak WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND (so.sono LIKE ? OR c.knama LIKE ?) ORDER BY so.sotgl DESC LIMIT 4",
+              [like, like]
+            );
+            for (const r of soRows) {
+              hits.push({
+                category: 'sales_order',
+                id: Number(r.soid || 0),
+                docType: 'so',
+                title: String(r.sono || '').trim(),
+                subtitle: String(r.cust || '-').trim(),
+                meta: fmtDate(r.sotgl) + ' · Rp ' + Math.round(Number(r.sototal || 0)).toLocaleString('id-ID'),
+                amount: Number(r.sototal || 0),
+              });
+            }
+          } catch {}
+        }
+
+        if (caps.hasPurchasing) {
+          try {
+            const [poRows] = await conn.query(
+              "SELECT po.poid, po.pono, po.potgl, po.pototal, COALESCE(c.knama, '-') AS supp FROM m4_po po LEFT JOIN m1_contact c ON c.kid = po.pokontak WHERE COALESCE(po.postatus, 0) NOT IN (6, 12) AND (po.pono LIKE ? OR c.knama LIKE ?) ORDER BY po.potgl DESC LIMIT 5",
+              [like, like]
+            );
+            for (const r of poRows) {
+              hits.push({
+                category: 'purchase_order',
+                id: Number(r.poid || 0),
+                docType: 'po',
+                title: String(r.pono || '').trim(),
+                subtitle: String(r.supp || '-').trim(),
+                meta: fmtDate(r.potgl) + ' · Rp ' + Math.round(Number(r.pototal || 0)).toLocaleString('id-ID'),
+                amount: Number(r.pototal || 0),
+              });
+            }
+          } catch {}
+        }
+
+        if (caps.hasContact) {
+          try {
+            const [cRows] = await conn.query(
+              'SELECT kid, kkode, knama FROM m1_contact WHERE knama LIKE ? OR kkode LIKE ? ORDER BY knama ASC LIMIT 5',
+              [like, like]
+            );
+            for (const r of cRows) {
+              hits.push({
+                category: 'contact',
+                id: Number(r.kid || 0),
+                contactType: 'customer',
+                title: String(r.knama || '').trim(),
+                subtitle: String(r.kkode || 'Kontak ERP').trim(),
+                meta: 'Profil Kontak ERP',
+              });
+            }
+          } catch {}
+        }
+
+        return { query: q, hits: hits.slice(0, limit * 2), fetchedAt: new Date().toISOString() };
+      });
+      return sendJson(res, 200, data);
+    }
+
+    return sendJson(res, 404, { error: 'Endpoint tidak ditemukan. Gunakan /health, /stock, /warehouses, /purchasing, /sales, /finance, /assets, /employees, /pending-transactions, /users-access, /executive-pulse, /doc-detail, /contact-profile, atau /global-search.' });
   } catch (err) {
     console.error('[ERP Bridge Error]', req.method, req.url, err instanceof Error ? err.message : err);
     return sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
@@ -6526,7 +7021,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(CONFIG.bridgePort, '127.0.0.1', () => {
-  console.log('[ERP Read-Only Bridge v11] Aktif di http://127.0.0.1:' + CONFIG.bridgePort);
-  console.log('[ERP Read-Only Bridge v11] Target MySQL: ' + CONFIG.mysqlHost + ':' + CONFIG.mysqlPort + '/' + CONFIG.mysqlDatabase + ' (m1_* Stok, Master Gudang & Karyawan + m0_* Hak Akses User + m4_* Purchasing & Transaksi Terkait + m5_* Sales + m2_* Finance + m7_* Aset Tetap + /pending-transactions + /users-access + /warehouses | Cut-off >= ' + ACTIVE_CUTOFF_DATE + ')');
+  console.log('[ERP Read-Only Bridge v' + BRIDGE_VERSION + '] Aktif di http://127.0.0.1:' + CONFIG.bridgePort);
+  console.log('[ERP Read-Only Bridge v' + BRIDGE_VERSION + '] Target MySQL: ' + CONFIG.mysqlHost + ':' + CONFIG.mysqlPort + '/' + CONFIG.mysqlDatabase + ' (m1_* Stok Aktif baktif=1 + Executive Pulse + Doc Detail + Contact Profile + Global Search | Cut-off >= ' + ACTIVE_CUTOFF_DATE + ')');
 });
 `;

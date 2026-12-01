@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Info,
   RefreshCw,
@@ -30,8 +31,8 @@ export const PendingUrgencyBadge: React.FC<{
 
   if (urgency === 'overdue') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger)]/25 whitespace-nowrap">
-        <AlertOctagon className="w-3 h-3 shrink-0" />
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--danger)] whitespace-nowrap">
+        <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
         <span>{compact ? t('pendingTx.urgency.overdueShort') : t('pendingTx.urgency.overdue')}</span>
       </span>
     );
@@ -39,8 +40,8 @@ export const PendingUrgencyBadge: React.FC<{
 
   if (urgency === 'warning') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--warning-soft)] text-[var(--warning)] border border-[var(--warning)]/25 whitespace-nowrap">
-        <AlertTriangle className="w-3 h-3 shrink-0" />
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--warning)] whitespace-nowrap">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
         <span>{compact ? t('pendingTx.urgency.warningShort') : t('pendingTx.urgency.warning')}</span>
       </span>
     );
@@ -48,16 +49,16 @@ export const PendingUrgencyBadge: React.FC<{
 
   if (urgency === 'info') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--info-soft)] text-[var(--info)] border border-[var(--info)]/25 whitespace-nowrap">
-        <Info className="w-3 h-3 shrink-0" />
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--info)] whitespace-nowrap">
+        <Info className="w-3.5 h-3.5 shrink-0" />
         <span>{compact ? t('pendingTx.urgency.infoShort') : t('pendingTx.urgency.info')}</span>
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--surface-3)] dark:bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)] whitespace-nowrap">
-      <Clock className="w-3 h-3 shrink-0" />
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap">
+      <Clock className="w-3.5 h-3.5 shrink-0" />
       <span>{compact ? t('pendingTx.urgency.normalShort') : t('pendingTx.urgency.normal')}</span>
     </span>
   );
@@ -341,8 +342,9 @@ export const HeaderPendingDropdownSection: React.FC<{
 };
 
 /**
- * Dashboard "Perlu Tindakan" / "Action Needed" section grouping pending transactions
- * by module (Penjualan, Pembelian) with count, oldest age, urgency indicator, and quick jump links.
+ * Dashboard "Perlu Tindakan" / "Action Needed" section showing compact collapsible
+ * notification dropdowns for Penjualan & Pembelian. Clicking a module notification
+ * expands its full list of pending ERP items with direct jump actions.
  */
 export const DashboardActionNeededSection: React.FC<{
   summary: PendingTransactionsSummaryResponse | null;
@@ -351,7 +353,11 @@ export const DashboardActionNeededSection: React.FC<{
   onSelectRule: (rule: PendingRuleEvaluation) => void;
   onRefresh: () => void;
 }> = ({ summary, loading, error, onSelectRule, onRefresh }) => {
-  const { t, formatNumber } = useI18n();
+  const { t, tr, formatNumber } = useI18n();
+  const [expandedModules, setExpandedModules] = useState<Record<'sales' | 'purchasing', boolean>>({
+    sales: false,
+    purchasing: false,
+  });
 
   // Hide section entirely if user's division/role has zero permitted pending rules
   if (summary && summary.allowedRuleIds.length === 0) {
@@ -379,7 +385,7 @@ export const DashboardActionNeededSection: React.FC<{
   if (hasSalesPermission) {
     moduleGroups.push({
       module: 'sales',
-      icon: <TrendingUp className="w-4 h-4 text-[var(--accent-text)]" />,
+      icon: <TrendingUp className="w-4 h-4 shrink-0" />,
       rules: salesRules,
       count: summary?.byModule?.sales?.count || 0,
       oldestAgeDays: summary?.byModule?.sales?.oldestAgeDays || 0,
@@ -389,7 +395,7 @@ export const DashboardActionNeededSection: React.FC<{
   if (hasPurchasingPermission) {
     moduleGroups.push({
       module: 'purchasing',
-      icon: <ShoppingCart className="w-4 h-4 text-[var(--accent-text)]" />,
+      icon: <ShoppingCart className="w-4 h-4 shrink-0" />,
       rules: purchasingRules,
       count: summary?.byModule?.purchasing?.count || 0,
       oldestAgeDays: summary?.byModule?.purchasing?.oldestAgeDays || 0,
@@ -397,31 +403,75 @@ export const DashboardActionNeededSection: React.FC<{
     });
   }
 
+  const toggleModule = (mod: 'sales' | 'purchasing') => {
+    setExpandedModules((prev) => ({ ...prev, [mod]: !prev[mod] }));
+  };
+
+  const expandableModules = moduleGroups.filter((g) => g.rules.length > 0);
+  const allExpanded =
+    expandableModules.length > 0 && expandableModules.every((g) => expandedModules[g.module]);
+
+  const toggleAllModules = () => {
+    const nextState = !allExpanded;
+    setExpandedModules({
+      sales: hasSalesPermission && salesRules.length > 0 ? nextState : false,
+      purchasing: hasPurchasingPermission && purchasingRules.length > 0 ? nextState : false,
+    });
+  };
+
+  const urgencyCountTone = (urgency: PendingUrgencyLevel | null) => {
+    if (urgency === 'overdue') return 'text-[var(--danger)]';
+    if (urgency === 'warning') return 'text-[var(--warning)]';
+    if (urgency === 'info') return 'text-[var(--info)]';
+    return 'text-[var(--text)]';
+  };
+
+  const urgencyIconBg = (urgency: PendingUrgencyLevel | null, count: number) => {
+    if (count <= 0) return 'bg-[var(--success-soft)] text-[var(--success)]';
+    if (urgency === 'overdue') return 'bg-[var(--danger-soft)] text-[var(--danger)]';
+    if (urgency === 'warning') return 'bg-[var(--warning-soft)] text-[var(--warning)]';
+    return 'bg-[var(--accent-soft)] text-[var(--accent-text)]';
+  };
+
   return (
     <section
       aria-label={t('pendingTx.dashboard.title')}
-      className="rounded-[10px] bg-[var(--surface)] border border-[var(--border)] overflow-hidden"
+      className="rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden"
     >
+      {/* Header Bar */}
       <div className="px-5 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2.5">
-            <h2 className="font-display text-base font-bold text-[var(--text)]">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <h2 className="font-display text-[15px] font-semibold text-[var(--text)]">
               {t('pendingTx.dashboard.title')}
             </h2>
             {summary && summary.totalCount > 0 && (
-              <PendingCountBadge
-                count={summary.totalCount}
-                urgency={summary.highestUrgency}
-              />
+              <>
+                <span aria-hidden="true" className="text-[var(--border-strong)]">
+                  ·
+                </span>
+                <span
+                  className={`font-mono tabular-nums text-xs font-semibold ${urgencyCountTone(
+                    summary.highestUrgency
+                  )}`}
+                >
+                  {formatNumber(summary.totalCount)}{' '}
+                  {tr('transaksi tertunda', 'pending items', '件の保留')}
+                </span>
+              </>
             )}
           </div>
           <p className="text-xs text-[var(--text-muted)]">
-            {t('pendingTx.dashboard.subtitle')}
+            {tr(
+              'Klik notifikasi Penjualan atau Pembelian di bawah untuk melihat daftar rincian transaksi.',
+              'Click the Sales or Purchasing notification below to expand pending transaction details.',
+              '下の販売・購買通知をクリックすると保留取引の詳細を展開できます。'
+            )}
           </p>
           {summary?.callerScope?.erpAccessMode === 'erp_mapped' &&
             summary.callerScope.erpUserName && (
-              <p className="text-[11px] text-[var(--text-subtle)]">
-                Akun ERP:{' '}
+              <p className="text-[11px] text-[var(--text-subtle)] pt-0.5">
+                {tr('Akun ERP', 'ERP Account', 'ERPアカウント')}:{' '}
                 <span className="font-mono font-medium text-[var(--text)]">
                   {summary.callerScope.erpUserName}
                   {summary.callerScope.erpUserCode
@@ -440,25 +490,48 @@ export const DashboardActionNeededSection: React.FC<{
             )}
         </div>
 
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--text-muted)] disabled:opacity-50 transition-colors cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{t('common.refresh')}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {expandableModules.length > 1 && (
+            <button
+              type="button"
+              onClick={toggleAllModules}
+              className="h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {allExpanded
+                ? tr('Tutup Semua', 'Collapse All', 'すべて閉じる')
+                : tr('Buka Semua', 'Expand All', 'すべて開く')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[var(--surface)] text-[var(--text-muted)] border border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t('common.refresh')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Initial loading skeleton (non-blocking) */}
+      {/* Initial loading skeleton (compact matching collapsed notification rows) */}
       {loading && !summary ? (
-        <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="h-32 rounded-xl bg-[var(--surface-3)] dark:bg-[var(--surface-2)]/70 border border-[var(--border)] animate-pulse" />
-          <div className="h-32 rounded-xl bg-[var(--surface-3)] dark:bg-[var(--surface-2)]/70 border border-[var(--border)] animate-pulse" />
+        <div className="divide-y divide-[var(--border)]">
+          {[0, 1].map((i) => (
+            <div key={i} className="px-5 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 flex-1">
+                <div className="w-9 h-9 rounded-lg bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse shrink-0" />
+                <div className="space-y-2 flex-1 max-w-sm">
+                  <div className="h-3.5 w-28 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+                  <div className="h-3 w-52 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+                </div>
+              </div>
+              <div className="h-5 w-16 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+            </div>
+          ))}
         </div>
       ) : error && !summary ? (
-        <div className="p-5 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
+        <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-[var(--warning)] shrink-0" />
             <span>{t('pendingTx.loadFailed')}</span>
@@ -472,7 +545,7 @@ export const DashboardActionNeededSection: React.FC<{
           </button>
         </div>
       ) : !summary || summary.totalCount === 0 ? (
-        <div className="px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-2.5 text-center sm:text-left">
+        <div className="px-5 py-6 flex flex-col sm:flex-row items-center justify-center gap-2.5 text-center sm:text-left">
           <CheckCircle2 className="w-5 h-5 text-[var(--success)] shrink-0" />
           <div className="space-y-0.5">
             <p className="text-sm font-semibold text-[var(--text)]">{t('pendingTx.empty')}</p>
@@ -480,120 +553,231 @@ export const DashboardActionNeededSection: React.FC<{
           </div>
         </div>
       ) : (
-        <div className="p-5 space-y-4">
-          <div
-            className={`grid grid-cols-1 ${
-              moduleGroups.length > 1 ? 'lg:grid-cols-2' : ''
-            } gap-4`}
-          >
-            {moduleGroups.map((grp) => (
-              <div
-                key={grp.module}
-                className="rounded-xl bg-[var(--surface-2)]/45 border border-[var(--border)] overflow-hidden flex flex-col"
-              >
-                {/* Module Header */}
-                <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 bg-[var(--surface-2)]/70">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {grp.icon}
-                    <h3 className="font-display text-sm font-semibold text-[var(--text)] truncate">
-                      {t(`pendingTx.modules.${grp.module}`)}
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {grp.count > 0 && (
-                      <span className="font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
-                        {t('pendingTx.oldestAge', { days: grp.oldestAgeDays })}
-                      </span>
-                    )}
-                    <PendingCountBadge count={grp.count} urgency={grp.highestUrgency} />
-                  </div>
-                </div>
+        <div className="divide-y divide-[var(--border)]">
+          {moduleGroups.map((grp) => {
+            const isOpen = Boolean(expandedModules[grp.module]);
+            const hasItems = grp.rules.length > 0;
+            const totalBadgeText = formatNumber(grp.count);
 
-                {/* Rules inside module */}
-                {grp.rules.length === 0 ? (
-                  <div className="px-4 py-5 flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                    <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
-                    <span>{t('pendingTx.empty')}</span>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[var(--border)]/80">
-                    {grp.rules.map((rule) => (
-                      <div
-                        key={rule.ruleId}
-                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[var(--surface)]/65 dark:bg-transparent hover:bg-[var(--surface-2)] dark:hover:bg-[var(--surface)]/70 transition-colors"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono tabular-nums text-sm font-bold text-[var(--text)]">
-                              {formatNumber(rule.count)}
-                            </span>
-                            <span className="text-xs font-semibold text-[var(--text)]">
-                              {t(rule.textKeys.titleKey)}
-                            </span>
-                            <PendingUrgencyBadge urgency={rule.urgency} />
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                            <span className="font-mono tabular-nums">
-                              {t('pendingTx.oldestAge', { days: rule.oldestAgeDays })}
-                              {rule.oldestDate ? ` (${rule.oldestDate})` : ''}
-                            </span>
-                          </div>
-                        </div>
+            return (
+              <div key={grp.module} className="transition-colors">
+                {/* Notification Dropdown Trigger Bar */}
+                <button
+                  type="button"
+                  onClick={() => toggleModule(grp.module)}
+                  aria-expanded={isOpen}
+                  className={`w-full text-left px-5 py-4 flex items-center justify-between gap-4 transition-colors cursor-pointer ${
+                    isOpen
+                      ? 'bg-[var(--surface-2)]/65 dark:bg-[var(--surface-2)]/55'
+                      : 'hover:bg-[var(--surface-2)]/45'
+                  }`}
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${urgencyIconBg(
+                        grp.highestUrgency,
+                        grp.count
+                      )}`}
+                    >
+                      {grp.icon}
+                    </div>
 
-                        <button
-                          type="button"
-                          onClick={() => onSelectRule(rule)}
-                          className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors shrink-0 cursor-pointer"
-                        >
-                          <span>{t(rule.textKeys.actionKey)}</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-display text-sm font-semibold text-[var(--text)]">
+                          {t(`pendingTx.modules.${grp.module}`)}
+                        </span>
+                        {hasItems && grp.highestUrgency ? (
+                          <>
+                            <span aria-hidden="true" className="text-[var(--border-strong)]">
+                              ·
+                            </span>
+                            <PendingUrgencyBadge urgency={grp.highestUrgency} />
+                          </>
+                        ) : (
+                          <>
+                            <span aria-hidden="true" className="text-[var(--border-strong)]">
+                              ·
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--success)]">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{tr('Terkendali', 'All clear', '問題なし')}</span>
+                            </span>
+                          </>
+                        )}
                       </div>
-                    ))}
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                        {hasItems ? (
+                          <>
+                            <span className="font-mono tabular-nums">
+                              {formatNumber(grp.rules.length)}{' '}
+                              {tr('notifikasi aktif', 'active alerts', '件の通知')}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {t('pendingTx.oldestAge', { days: grp.oldestAgeDays })}
+                            </span>
+                            <span className="hidden md:inline" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="hidden md:inline truncate max-w-[360px] text-[var(--text-subtle)]">
+                              {t(grp.rules[0].textKeys.titleKey)}
+                              {grp.rules.length > 1
+                                ? ` +${formatNumber(grp.rules.length - 1)} ${tr('lainnya', 'more', '件')}`
+                                : ''}
+                            </span>
+                          </>
+                        ) : (
+                          <span>{t('pendingTx.empty')}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Count + Dropdown Chevron */}
+                  <div className="flex items-center gap-3.5 shrink-0">
+                    <div className="text-right">
+                      <div
+                        className={`font-mono tabular-nums text-lg font-bold leading-none ${
+                          grp.count > 0
+                            ? urgencyCountTone(grp.highestUrgency)
+                            : 'text-[var(--success)]'
+                        }`}
+                      >
+                        {totalBadgeText}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-1 whitespace-nowrap">
+                        {tr('dokumen', 'docs', '件')}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                        isOpen
+                          ? 'bg-[var(--surface)] border-[var(--accent)]/50 text-[var(--accent-text)]'
+                          : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform duration-200 ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </div>
+                  </div>
+                </button>
+
+                {/* Dropdown Expanded Detail Panel */}
+                {isOpen && (
+                  <div className="border-t border-[var(--border)] bg-[var(--bg)]/55 dark:bg-[var(--bg)]/45">
+                    {grp.rules.length === 0 ? (
+                      <div className="px-5 py-4 flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                        <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
+                        <span>{t('pendingTx.empty')}</span>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--border)]/80">
+                        {grp.rules.map((rule) => (
+                          <div
+                            key={rule.ruleId}
+                            className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--surface)]/80 dark:hover:bg-[var(--surface)]/65 transition-colors"
+                          >
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <span
+                                className={`font-mono tabular-nums text-sm font-bold min-w-[2.75rem] text-right pt-0.5 shrink-0 ${urgencyCountTone(
+                                  rule.urgency
+                                )}`}
+                              >
+                                {formatNumber(rule.count)}
+                              </span>
+
+                              <div className="min-w-0 space-y-1">
+                                <p className="text-[13px] font-semibold text-[var(--text)] leading-snug">
+                                  {t(rule.textKeys.titleKey)}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                                  <span className="font-mono tabular-nums">
+                                    {t('pendingTx.oldestAge', { days: rule.oldestAgeDays })}
+                                    {rule.oldestDate ? ` (${rule.oldestDate})` : ''}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <PendingUrgencyBadge urgency={rule.urgency} />
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => onSelectRule(rule)}
+                              className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--accent)] hover:text-[var(--on-accent)] hover:border-[var(--accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center ml-[3.6rem] sm:ml-0"
+                            >
+                              <span>{t(rule.textKeys.actionKey)}</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            ))}
-          </div>
+            );
+          })}
 
-          {summary.verification &&
+          {/* Verification Notice / Warning Footer (when present) */}
+          {((summary.verification &&
             summary.verification.inconsistencies &&
-            summary.verification.inconsistencies.length > 0 && (
-              <details className="rounded-lg bg-[var(--surface-2)]/60 border border-[var(--border)] px-3.5 py-2.5 text-xs">
-                <summary className="cursor-pointer font-semibold text-[var(--text)] flex items-center gap-2 select-none">
-                  <Info className="w-3.5 h-3.5 text-[var(--info)] shrink-0" />
-                  <span>
-                    {t('pendingTx.verification.noticeTitle', {
-                      count: summary.verification.inconsistencies.reduce((s, i) => s + i.count, 0),
-                    })}
-                  </span>
-                </summary>
-                <div className="mt-2 pt-2 border-t border-[var(--border)]/70 space-y-1.5 text-[11px] text-[var(--text-muted)]">
-                  <p>{t('pendingTx.verification.noticeHint')}</p>
-                  <ul className="space-y-1">
-                    {summary.verification.inconsistencies.map((inc) => (
-                      <li key={`${inc.code}-${inc.sourceTable}`} className="flex flex-wrap items-baseline gap-1.5">
-                        <span className="font-mono font-semibold text-[var(--text)]">
-                          {formatNumber(inc.count)}×
-                        </span>
-                        <span>{t(inc.descriptionKey)}</span>
-                        {inc.sampleDocNos.length > 0 && (
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                            ({t('pendingTx.verification.samplesLabel')}: {inc.sampleDocNos.join(', ')})
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </details>
-            )}
+            summary.verification.inconsistencies.length > 0) ||
+            summary.warning) && (
+            <div className="px-5 py-3 bg-[var(--surface-2)]/35 space-y-2">
+              {summary.verification &&
+                summary.verification.inconsistencies &&
+                summary.verification.inconsistencies.length > 0 && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer font-medium text-[var(--text-muted)] hover:text-[var(--text)] flex items-center gap-2 select-none">
+                      <Info className="w-3.5 h-3.5 text-[var(--info)] shrink-0" />
+                      <span>
+                        {t('pendingTx.verification.noticeTitle', {
+                          count: summary.verification.inconsistencies.reduce(
+                            (s, i) => s + i.count,
+                            0
+                          ),
+                        })}
+                      </span>
+                    </summary>
+                    <div className="mt-2 pt-2 border-t border-[var(--border)]/70 space-y-1.5 text-[11px] text-[var(--text-muted)]">
+                      <p>{t('pendingTx.verification.noticeHint')}</p>
+                      <ul className="space-y-1">
+                        {summary.verification.inconsistencies.map((inc) => (
+                          <li
+                            key={`${inc.code}-${inc.sourceTable}`}
+                            className="flex flex-wrap items-baseline gap-1.5"
+                          >
+                            <span className="font-mono font-semibold text-[var(--text)]">
+                              {formatNumber(inc.count)}×
+                            </span>
+                            <span>{t(inc.descriptionKey)}</span>
+                            {inc.sampleDocNos.length > 0 && (
+                              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                ({t('pendingTx.verification.samplesLabel')}:{' '}
+                                {inc.sampleDocNos.join(', ')})
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </details>
+                )}
 
-          {summary.warning && (
-            <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-[var(--warning)] shrink-0" />
-              <span>{summary.warning}</span>
-            </p>
+              {summary.warning && (
+                <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[var(--warning)] shrink-0" />
+                  <span>{summary.warning}</span>
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

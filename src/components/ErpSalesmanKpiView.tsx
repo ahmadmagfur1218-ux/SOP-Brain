@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Filter,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import type {
+  ErpSalesInvoiceRow,
   ErpSalesKpi,
   ErpSalesmanKpiRow,
   ErpSalesmanMonthlyRow,
@@ -21,6 +23,7 @@ import type {
 interface ErpSalesmanKpiViewProps {
   rows: ErpSalesmanKpiRow[];
   monthlyRows: ErpSalesmanMonthlyRow[];
+  overdueInvoices: ErpSalesInvoiceRow[];
   source: 'database' | 'sample';
   companyKpi: ErpSalesKpi;
   period: { dateFrom: string; dateTo: string };
@@ -65,9 +68,42 @@ function csvCell(val: string | number | undefined): string {
   return s;
 }
 
+function isUnassignedSalesmanLabel(name?: string | null): boolean {
+  const trimmed = String(name || '').trim();
+  return !trimmed || trimmed === '-' || /^tanpa\s+salesman$/i.test(trimmed);
+}
+
+function invoiceMatchesSalesman(inv: ErpSalesInvoiceRow, row: ErpSalesmanKpiRow): boolean {
+  if (row.isUnassigned) {
+    if (typeof inv.salesmanId === 'number' && inv.salesmanId > 0) return false;
+    return isUnassignedSalesmanLabel(inv.salesmanName);
+  }
+  if (typeof inv.salesmanId === 'number' && inv.salesmanId > 0 && row.salesmanId > 0) {
+    return inv.salesmanId === row.salesmanId;
+  }
+  return (
+    String(inv.salesmanName || '').trim().toLowerCase() === row.salesmanName.trim().toLowerCase()
+  );
+}
+
+function calcDaysOverdue(dueDate?: string): number {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(dueDate)) return 0;
+  const dueMs = Date.parse(`${dueDate.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(dueMs)) return 0;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.floor((todayUtc - dueMs) / 86_400_000));
+}
+
+type OverdueModalTarget =
+  | { kind: 'all' }
+  | { kind: 'salesman'; salesman: ErpSalesmanKpiRow }
+  | null;
+
 export function ErpSalesmanKpiView({
   rows,
   monthlyRows,
+  overdueInvoices,
   source,
   companyKpi,
   period,
@@ -81,6 +117,16 @@ export function ErpSalesmanKpiView({
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [hideUnassignedInChart, setHideUnassignedInChart] = useState(false);
   const [selectedSalesmanKey, setSelectedSalesmanKey] = useState<string | null>(null);
+  const [overdueModalTarget, setOverdueModalTarget] = useState<OverdueModalTarget>(null);
+
+  useEffect(() => {
+    if (!overdueModalTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOverdueModalTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overdueModalTarget]);
 
   const hasSoData = useMemo(() => rows.some((r) => typeof r.soCount === 'number'), [rows]);
   const hasReturnData = useMemo(() => rows.some((r) => typeof r.returnCount === 'number'), [rows]);
@@ -173,6 +219,91 @@ export function ErpSalesmanKpiView({
       )
       .sort((a, b) => b.month.localeCompare(a.month));
   }, [monthlyRows, selectedSalesman]);
+
+  const modalOverdueData = useMemo(() => {
+    if (!overdueModalTarget) return null;
+    const baseList = (overdueInvoices || []).filter((inv) => inv.isOverdue && inv.balance > 0);
+    const filtered =
+      overdueModalTarget.kind === 'all'
+        ? baseList
+        : baseList.filter((inv) => invoiceMatchesSalesman(inv, overdueModalTarget.salesman));
+    const sorted = [...filtered].sort((a, b) => {
+      const cmpDue = (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+      if (cmpDue !== 0) return cmpDue;
+      return b.balance - a.balance;
+    });
+    const totalInvoiceAmount = sorted.reduce((s, inv) => s + (inv.total || 0), 0);
+    const totalPaidAmount = sorted.reduce((s, inv) => s + (inv.paid || 0), 0);
+    const totalOverdueBalance = sorted.reduce((s, inv) => s + (inv.balance || 0), 0);
+    const expectedCount =
+      overdueModalTarget.kind === 'all'
+        ? summary.totalOverdueCount
+        : overdueModalTarget.salesman.overdueInvoiceCount;
+    const expectedAmount =
+      overdueModalTarget.kind === 'all'
+        ? summary.totalOverdueAmount
+        : overdueModalTarget.salesman.overdueAmount;
+    const title =
+      overdueModalTarget.kind === 'all'
+        ? tr('Semua Salesman', 'All Salespersons', '全営業担当')
+        : overdueModalTarget.salesman.salesmanName;
+    const code =
+      overdueModalTarget.kind === 'salesman' && !overdueModalTarget.salesman.isUnassigned
+        ? overdueModalTarget.salesman.salesmanCode
+        : '';
+    return {
+      invoices: sorted,
+      totalInvoiceAmount,
+      totalPaidAmount,
+      totalOverdueBalance,
+      expectedCount,
+      expectedAmount,
+      title,
+      code,
+      isAll: overdueModalTarget.kind === 'all',
+    };
+  }, [overdueModalTarget, overdueInvoices, summary.totalOverdueCount, summary.totalOverdueAmount, tr]);
+
+  const handleExportOverdueCsv = () => {
+    if (!modalOverdueData || modalOverdueData.invoices.length === 0) return;
+    const headers = [
+      'No',
+      'No. Transaksi',
+      'Tanggal',
+      'Jatuh Tempo',
+      'Hari Terlambat',
+      'Customer',
+      'Salesman',
+      'Total Faktur (IDR)',
+      'Terbayar (IDR)',
+      'Nominal Overdue (IDR)',
+    ];
+    const dataLines = modalOverdueData.invoices.map((inv, idx) => [
+      idx + 1,
+      inv.docNo,
+      inv.date || '-',
+      inv.dueDate || '-',
+      calcDaysOverdue(inv.dueDate),
+      inv.customerName,
+      isUnassignedSalesmanLabel(inv.salesmanName) ? 'Tanpa Salesman' : inv.salesmanName,
+      Math.round(inv.total || 0),
+      Math.round(inv.paid || 0),
+      Math.round(inv.balance || 0),
+    ]);
+    const csvString =
+      '\uFEFF' +
+      [headers, ...dataLines].map((line) => line.map(csvCell).join(',')).join('\r\n');
+    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const slug = modalOverdueData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'all';
+    link.download = `salesman-overdue-${slug}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -439,19 +570,31 @@ export function ErpSalesmanKpiView({
           >
             {fmtIdr(summary.totalReceivable)}
           </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-            {tr('Overdue', 'Overdue', '期限超過')}:{' '}
-            <span
-              className={
-                summary.totalOverdueAmount > 0
-                  ? 'text-rose-600 dark:text-rose-400 font-medium'
-                  : ''
-              }
-            >
-              {fmtCompactIdr(summary.totalOverdueAmount)}
-            </span>{' '}
-            ({formatNumber(summary.totalOverdueCount)})
-          </p>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+            {summary.totalOverdueCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setOverdueModalTarget({ kind: 'all' })}
+                title={tr(
+                  'Klik untuk lihat rincian nomor transaksi overdue',
+                  'Click to inspect overdue transaction numbers & amounts',
+                  'クリックして期限超過取引番号と金額を確認'
+                )}
+                className="inline-flex items-center gap-1 text-left hover:underline text-rose-600 dark:text-rose-400 font-medium cursor-pointer"
+              >
+                <span>
+                  {tr('Overdue', 'Overdue', '期限超過')}: {fmtCompactIdr(summary.totalOverdueAmount)} (
+                  {formatNumber(summary.totalOverdueCount)})
+                </span>
+                <ChevronRight className="w-3 h-3 shrink-0" />
+              </button>
+            ) : (
+              <span>
+                {tr('Overdue', 'Overdue', '期限超過')}: {fmtCompactIdr(summary.totalOverdueAmount)} (
+                {formatNumber(summary.totalOverdueCount)})
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -657,6 +800,21 @@ export function ErpSalesmanKpiView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {(selectedSalesman.overdueInvoiceCount > 0 || selectedSalesman.overdueAmount > 0) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOverdueModalTarget({ kind: 'salesman', salesman: selectedSalesman })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-100 dark:hover:bg-rose-950/80 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>
+                    {tr('Rincian Overdue', 'Overdue Details', '期限超過詳細')} (
+                    {formatNumber(selectedSalesman.overdueInvoiceCount)})
+                  </span>
+                </button>
+              )}
               {!selectedSalesman.isUnassigned && (
                 <button
                   type="button"
@@ -962,19 +1120,33 @@ export function ErpSalesmanKpiView({
                       </div>
                     </td>
                     <td className="px-3.5 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                      <div
-                        className={
-                          r.overdueAmount > 0
-                            ? 'font-semibold text-rose-700 dark:text-rose-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                        }
-                      >
-                        {r.overdueAmount > 0 ? fmtIdr(r.overdueAmount) : '-'}
-                      </div>
-                      {r.overdueInvoiceCount > 0 && (
-                        <div className="text-[11px] text-rose-600 dark:text-rose-400">
-                          {formatNumber(r.overdueInvoiceCount)} {tr('jatuh tempo', 'overdue', '件超過')}
-                        </div>
+                      {r.overdueAmount > 0 || r.overdueInvoiceCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOverdueModalTarget({ kind: 'salesman', salesman: r });
+                          }}
+                          title={tr(
+                            'Klik untuk melihat nomor transaksi & nominal overdue',
+                            'Click to view overdue transaction numbers & amounts',
+                            'クリックして期限超過の取引番号と金額を表示'
+                          )}
+                          className="group inline-flex flex-col items-end rounded-lg px-2 py-1 -mx-2 -my-1 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer text-right"
+                        >
+                          <div className="font-semibold text-rose-700 dark:text-rose-400 group-hover:underline">
+                            {fmtIdr(r.overdueAmount)}
+                          </div>
+                          <div className="inline-flex items-center gap-0.5 text-[11px] text-rose-600 dark:text-rose-400">
+                            <span>
+                              {formatNumber(r.overdueInvoiceCount)}{' '}
+                              {tr('jatuh tempo', 'overdue', '件超過')}
+                            </span>
+                            <ChevronRight className="w-3 h-3 opacity-70 group-hover:translate-x-0.5 transition-transform" />
+                          </div>
+                        </button>
+                      ) : (
+                        <span className="text-slate-500 dark:text-slate-400">-</span>
                       )}
                     </td>
                     {hasSoData && (
@@ -1035,11 +1207,28 @@ export function ErpSalesmanKpiView({
                   </div>
                 </td>
                 <td className="px-3.5 py-3 text-right font-mono tabular-nums whitespace-nowrap text-rose-700 dark:text-rose-400">
-                  <div>{summary.totalOverdueAmount > 0 ? fmtIdr(summary.totalOverdueAmount) : '-'}</div>
-                  {summary.totalOverdueCount > 0 && (
-                    <div className="text-[11px] font-normal">
-                      {formatNumber(summary.totalOverdueCount)} {tr('jatuh tempo', 'overdue', '件超過')}
-                    </div>
+                  {summary.totalOverdueAmount > 0 || summary.totalOverdueCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setOverdueModalTarget({ kind: 'all' })}
+                      title={tr(
+                        'Klik untuk melihat seluruh nomor transaksi & nominal overdue',
+                        'Click to view all overdue transaction numbers & amounts',
+                        'クリックして全期限超過の取引番号と金額を表示'
+                      )}
+                      className="group inline-flex flex-col items-end rounded-lg px-2 py-1 -mx-2 -my-1 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer text-right"
+                    >
+                      <div className="group-hover:underline">{fmtIdr(summary.totalOverdueAmount)}</div>
+                      <div className="inline-flex items-center gap-0.5 text-[11px] font-normal">
+                        <span>
+                          {formatNumber(summary.totalOverdueCount)}{' '}
+                          {tr('jatuh tempo', 'overdue', '件超過')}
+                        </span>
+                        <ChevronRight className="w-3 h-3 opacity-70 group-hover:translate-x-0.5 transition-transform" />
+                      </div>
+                    </button>
+                  ) : (
+                    '-'
                   )}
                 </td>
                 {hasSoData && (
@@ -1063,6 +1252,222 @@ export function ErpSalesmanKpiView({
           </table>
         </div>
       </div>
+
+      {/* Overdue Transactions Detail Modal */}
+      {modalOverdueData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="salesman-overdue-modal-title"
+          onClick={() => setOverdueModalTarget(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[88vh] flex flex-col bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-[var(--border)] dark:border-slate-800 flex items-start justify-between gap-3 bg-[var(--surface-2)]/70 dark:bg-slate-950/60">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-400">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {tr(
+                      'Daftar Transaksi Overdue (Jatuh Tempo)',
+                      'Overdue Transactions List',
+                      '期限超過取引一覧'
+                    )}
+                  </span>
+                </div>
+                <h4
+                  id="salesman-overdue-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5 truncate"
+                >
+                  {modalOverdueData.title}
+                  {modalOverdueData.code && (
+                    <span className="ml-2 font-mono text-xs font-normal text-slate-500 dark:text-slate-400">
+                      {modalOverdueData.code}
+                    </span>
+                  )}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                  {formatNumber(modalOverdueData.invoices.length)}{' '}
+                  {tr('transaksi jatuh tempo', 'overdue transactions', '件の期限超過')} ·{' '}
+                  {tr('Total Overdue', 'Total Overdue', '超過合計')}:{' '}
+                  <strong className="text-rose-700 dark:text-rose-400">
+                    {fmtIdr(
+                      modalOverdueData.invoices.length > 0
+                        ? modalOverdueData.totalOverdueBalance
+                        : modalOverdueData.expectedAmount
+                    )}
+                  </strong>
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {modalOverdueData.invoices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportOverdueCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface)] dark:bg-slate-800 border border-[var(--border)] dark:border-slate-700 hover:border-[var(--accent)] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--accent-text)] dark:text-[var(--accent)]" />
+                    <span>{tr('Ekspor CSV', 'Export CSV', 'CSV出力')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setOverdueModalTarget(null)}
+                  aria-label={tr('Tutup', 'Close', '閉じる')}
+                  className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 rounded-lg hover:bg-[var(--surface-2)] dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Partial coverage note if older bridge truncated unpaid list */}
+            {modalOverdueData.expectedCount > modalOverdueData.invoices.length && (
+              <div className="px-5 py-2.5 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <span>
+                  {tr(
+                    `Menampilkan ${formatNumber(modalOverdueData.invoices.length)} dari ${formatNumber(modalOverdueData.expectedCount)} faktur jatuh tempo. Perbarui Bridge ERP Lokal untuk menampilkan seluruh faktur overdue (hingga 500 transaksi).`,
+                    `Showing ${formatNumber(modalOverdueData.invoices.length)} of ${formatNumber(modalOverdueData.expectedCount)} overdue invoices. Update the local ERP bridge to list all overdue transactions (up to 500).`,
+                    `${formatNumber(modalOverdueData.expectedCount)}件中${formatNumber(modalOverdueData.invoices.length)}件を表示しています。全件表示にはローカルERPブリッジを更新してください。`
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={onDownloadBridge}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{tr('Unduh Bridge', 'Download Bridge', 'ブリッジ入手')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Modal Body Table */}
+            <div className="flex-1 overflow-auto">
+              {modalOverdueData.invoices.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {tr(
+                    'Belum ada rincian nomor transaksi overdue yang dimuat untuk salesman ini.',
+                    'No overdue transaction details loaded for this salesperson.',
+                    'この営業担当の期限超過取引明細がありません。'
+                  )}
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="bg-[var(--surface-2)] dark:bg-slate-950 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                      <th className="px-3.5 py-2.5 font-semibold w-10">#</th>
+                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('No. Transaksi', 'Transaction No.', '取引番号')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold">
+                        {tr('Customer', 'Customer', '顧客')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Tanggal', 'Date', '日付')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Jatuh Tempo', 'Due Date', '支払期日')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
+                        {tr('Total Faktur', 'Invoice Total', '請求合計')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
+                        {tr('Terbayar', 'Paid', '入金済')}
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
+                        {tr('Nominal Overdue', 'Overdue Amount', '超過金額')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {modalOverdueData.invoices.map((inv, idx) => {
+                      const daysLate = calcDaysOverdue(inv.dueDate);
+                      return (
+                        <tr
+                          key={`${inv.id}-${inv.docNo}-${idx}`}
+                          className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
+                        >
+                          <td className="px-3.5 py-2.5 font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3.5 py-2.5 whitespace-nowrap">
+                            <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              {inv.docNo}
+                            </div>
+                            {inv.isCarryOver && (
+                              <div className="text-[10px] text-amber-700 dark:text-amber-400">
+                                Carry-over
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {inv.customerName}
+                            </div>
+                            {modalOverdueData.isAll && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {isUnassignedSalesmanLabel(inv.salesmanName)
+                                  ? tr('Tanpa Salesman', 'Unassigned', '担当未設定')
+                                  : inv.salesmanName}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {inv.date || '-'}
+                          </td>
+                          <td className="px-3.5 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-slate-800 dark:text-slate-200">
+                              {inv.dueDate || '-'}
+                            </div>
+                            {daysLate > 0 && (
+                              <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                +{formatNumber(daysLate)} {tr('hari', 'days', '日')}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {fmtIdr(inv.total)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                            {fmtIdr(inv.paid)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                            {fmtIdr(inv.balance)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="sticky bottom-0">
+                    <tr className="bg-[var(--surface-2)] dark:bg-slate-950 border-t-2 border-[var(--border)] dark:border-slate-700 font-semibold text-slate-900 dark:text-slate-100">
+                      <td className="px-3.5 py-3" colSpan={5}>
+                        {tr('TOTAL OVERDUE', 'TOTAL OVERDUE', '期限超過合計')} (
+                        {formatNumber(modalOverdueData.invoices.length)}{' '}
+                        {tr('transaksi', 'transactions', '件')})
+                      </td>
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        {fmtIdr(modalOverdueData.totalInvoiceAmount)}
+                      </td>
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                        {fmtIdr(modalOverdueData.totalPaidAmount)}
+                      </td>
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                        {fmtIdr(modalOverdueData.totalOverdueBalance)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

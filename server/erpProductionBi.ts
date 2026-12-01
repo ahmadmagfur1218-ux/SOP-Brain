@@ -290,7 +290,7 @@ export async function queryErpProductionBiData(options: {
       ? rawDateTo
       : new Date().toISOString().slice(0, 10);
 
-  const cacheKey = `prod_bi_v2_${dateFrom}|${dateTo}`;
+  const cacheKey = `prod_bi_v3_${dateFrom}|${dateTo}`;
   if (!options.bypassCache) {
     const cached = productionBiCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -315,6 +315,18 @@ export async function queryErpProductionBiData(options: {
     if (!isV13Schema) {
       throw new Error(
         'Skrip Local Bridge ERP yang sedang berjalan masih versi lama (sebelum v13) sehingga belum mendukung perbandingan Work Order (WO) vs Sales Order (SO) terbaru. Silakan unduh ulang Local Bridge terbaru (v13) dan jalankan ulang.'
+      );
+    }
+    // Enforce BI status rule even before local bridge is updated:
+    // Backlog only shows Approved & Inprogress; WO-SO links exclude Draft/Need Approve/Revision/Reject/Delete.
+    if (Array.isArray(data.openWorkOrders)) {
+      data.openWorkOrders = data.openWorkOrders.filter((w) =>
+        /^(approved|in[\s_-]*progress)$/i.test(String(w.statusLabel || '').trim())
+      );
+    }
+    if (Array.isArray(data.woSoLinks)) {
+      data.woSoLinks = data.woSoLinks.filter((w) =>
+        /^(approved|in[\s_-]*progress|complete|close|closed)$/i.test(String(w.woStatusLabel || '').trim())
       );
     }
     if (productionBiCache.size > 24) {
@@ -357,15 +369,32 @@ export async function queryErpProductionBiData(options: {
     const sodCols = hasSalesOrderDetail ? await getColumns('m5_so_detail') : [];
     const contactCols = hasContact ? await getColumns('m1_contact') : [];
 
-    // Discover all m6_* tables dynamically via SHOW COLUMNS & exact row counts
+    // Discover all m6_* tables dynamically via INFORMATION_SCHEMA metadata (avoids slow full COUNT(*) scans)
     const m6TablesRaw = allTables.filter((t) => t.toLowerCase().startsWith('m6_'));
+    const tableRowEstMap = new Map<string, number>();
+    if (m6TablesRaw.length > 0) {
+      try {
+        const [metaRows] = await conn.query<RowDataPacket[]>(
+          "SELECT TABLE_NAME AS tbl, COALESCE(TABLE_ROWS, 0) AS estRows FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) LIKE 'm6_%'"
+        );
+        for (const r of metaRows) {
+          tableRowEstMap.set(String(r.tbl || '').toLowerCase(), Number(r.estRows || 0));
+        }
+      } catch {
+        // fallback handled per-table below
+      }
+    }
+
     const discoveredTables: ErpProductionDiscoveredTable[] = [];
 
     for (const tbl of m6TablesRaw) {
       try {
         const columns = await getColumns(tbl);
-        const [cntRows] = await conn.query<RowDataPacket[]>(`SELECT COUNT(*) AS cnt FROM \`${tbl}\``);
-        const rowCount = Number(cntRows[0]?.cnt || 0);
+        let rowCount = tableRowEstMap.get(tbl.toLowerCase()) ?? 0;
+        if (rowCount === 0) {
+          const [probeRows] = await conn.query<RowDataPacket[]>(`SELECT 1 AS hasRow FROM \`${tbl}\` LIMIT 1`);
+          if (probeRows.length > 0) rowCount = 1;
+        }
         const dateColumn = pickByRegex(columns, [
           /tgl$/,
           /tanggal/,
@@ -433,7 +462,7 @@ export async function queryErpProductionBiData(options: {
     const soTotalCol = pickByRegex(soCols, [/^sototaltransaksi$/, /totaltransaksi/, /total$/]);
     const soKursCol = pickByRegex(soCols, [/^sokurs$/, /kurs/]);
     const soCustCol = pickByRegex(soCols, [/^socustomer$/, /^sokontak$/, /customer/, /kontak/, /idcontact/]);
-    const soStatusFilter = soStatusCol ? `COALESCE(s.\`${soStatusCol}\`, 0) NOT IN (6, 12)` : '1 = 1';
+    const soStatusFilter = soStatusCol ? `COALESCE(s.\`${soStatusCol}\`, 0) IN (2, 3, 4, 7)` : '1 = 1';
 
     const cIdCol = pickByRegex(contactCols, [/^kid$/, /^cid$/, /^id$/]);
     const cNameCol = pickByRegex(contactCols, [/^knama$/, /^cnama$/, /nama/]);
@@ -489,7 +518,14 @@ export async function queryErpProductionBiData(options: {
       const cols = woTable.columns;
       const dateCol = woTable.dateColumn;
       const idCol = pickByRegex(cols, [/id$/, /^id/]);
-      const docNoCol = pickByRegex(cols, [/notransaksi/, /nomor/, /kode/, /no_/]);
+      const docNoCol =
+        pickByRegex(cols, [/notransaksi/, /nobukti/, /nodok/, /^(wo|spk|mo|prod)no$/, /nomor/, /^no_/]) ||
+        cols.find(
+          (c) =>
+            /kode/i.test(c) &&
+            !/cabang|branch|gudang|divisi|comp|perusahaan|matauang|curr|valuta|status|tipe|jenis/i.test(c)
+        ) ||
+        null;
       const statusCol = pickByRegex(cols, [/status$/]);
       const isCloseCol = pickByRegex(cols, [/isclose/, /close$/]);
       const targetDateCol = pickByRegex(cols, [/tglselesai/, /tgltarget/, /tgldipenuhi/, /duedate/, /deadline/]);
@@ -502,7 +538,7 @@ export async function queryErpProductionBiData(options: {
       const woSoIdCol = pickByRegex(cols, [/idso$/, /soid$/, /woidso/, /spkidso/, /id_so$/, /idorder/]);
       const woSoNoCol = pickByRegex(cols, [/noso$/, /so_no/, /refso/, /soref/, /notransaksiso/]);
 
-      const statusFilter = statusCol ? `COALESCE(h.\`${statusCol}\`, 0) NOT IN (6, 12)` : '1 = 1';
+      const statusFilter = statusCol ? `COALESCE(h.\`${statusCol}\`, 0) IN (2, 3, 4, 7)` : '1 = 1';
       const closeCond = isCloseCol ? `COALESCE(h.\`${isCloseCol}\`, 0) = 1` : '0 = 1';
 
       const detailTbl = discoveredTables.find(
@@ -518,7 +554,7 @@ export async function queryErpProductionBiData(options: {
             ${statusCol ? `SUM(CASE WHEN COALESCE(h.\`${statusCol}\`, 0) = 4 THEN 1 ELSE 0 END)` : '0'} AS woCompleteOnly,
             ${statusCol ? `SUM(CASE WHEN COALESCE(h.\`${statusCol}\`, 0) IN (4, 7) OR ${closeCond} THEN 1 ELSE 0 END)` : '0'} AS woComplete,
             ${statusCol ? `SUM(CASE WHEN COALESCE(h.\`${statusCol}\`, 0) = 3 AND NOT (${closeCond}) THEN 1 ELSE 0 END)` : '0'} AS woInProgress,
-            ${statusCol ? `SUM(CASE WHEN COALESCE(h.\`${statusCol}\`, 0) IN (0, 1, 2) AND NOT (${closeCond}) THEN 1 ELSE 0 END)` : 'COUNT(*)'} AS woOpen,
+            ${statusCol ? `SUM(CASE WHEN COALESCE(h.\`${statusCol}\`, 0) = 2 AND NOT (${closeCond}) THEN 1 ELSE 0 END)` : 'COUNT(*)'} AS woOpen,
             ${planQtyCol ? `COALESCE(SUM(COALESCE(h.\`${planQtyCol}\`, 0)), 0)` : '0'} AS plannedQty,
             ${actualQtyCol ? `COALESCE(SUM(COALESCE(h.\`${actualQtyCol}\`, 0)), 0)` : '0'} AS actualQty,
             ${rejectQtyCol ? `COALESCE(SUM(COALESCE(h.\`${rejectQtyCol}\`, 0)), 0)` : '0'} AS rejectQty
@@ -791,7 +827,7 @@ export async function queryErpProductionBiData(options: {
               GREATEST(0, DATEDIFF(CURDATE(), h.\`${dateCol}\`)) AS ageDays
              FROM \`${woTable.tableName}\` h
              ${itemJoin}
-             WHERE COALESCE(h.\`${statusCol}\`, 0) IN (0, 1, 2, 3)
+             WHERE COALESCE(h.\`${statusCol}\`, 0) IN (2, 3)
                AND NOT (${closeCond})
                AND h.\`${dateCol}\` >= ? AND h.\`${dateCol}\` <= ?
              ORDER BY h.\`${dateCol}\` ASC
@@ -824,7 +860,7 @@ export async function queryErpProductionBiData(options: {
       const statusCol = pickByRegex(cols, [/status$/]);
       const goodQtyCol = pickByRegex(cols, [/jmlok/, /jmlbagus/, /jmljadi/, /jmlhasil/, /qtygood/, /jml$/, /qty$/]);
       const rejectCol = pickByRegex(cols, [/reject/, /scrap/, /rusak/, /afkir/, /cacat/, /gagal/]);
-      const statusFilter = statusCol ? `COALESCE(o.\`${statusCol}\`, 0) NOT IN (6, 12)` : '1 = 1';
+      const statusFilter = statusCol ? `COALESCE(o.\`${statusCol}\`, 0) IN (2, 3, 4, 7)` : '1 = 1';
 
       try {
         const [outRows] = await conn.query<RowDataPacket[]>(

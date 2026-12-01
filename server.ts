@@ -37,13 +37,18 @@ import {
   invalidateErpStockCache,
   isErpAnyQuery,
   queryErpAssetsData,
+  queryErpContactProfile,
+  queryErpDocumentDetail,
   queryErpEmployees,
+  queryErpExecutivePulse,
   queryErpFinanceData,
+  queryErpGlobalSearch,
   queryErpPurchasingData,
   queryErpSalesData,
   queryErpWarehouseStock,
   queryErpWarehousesMaster,
   testErpMysqlConnection,
+  type ErpDocDetailType,
   type ErpStockAiContext,
 } from './server/erpMysql.ts';
 import {
@@ -1281,6 +1286,197 @@ async function startServer() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Gagal mengirim notifikasi ke penerima.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Executive ERP Pulse for main Dashboard (strictly gated per user's RBAC module access)
+  app.get('/api/erp/executive-pulse', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const includeSales =
+        hasMenuPermission(req.rbacPermissions, 'erp_sales', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_sales', 'view');
+      const includePurchasing =
+        hasMenuPermission(req.rbacPermissions, 'erp_purchasing', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_purchasing', 'view');
+      const includeStock =
+        hasMenuPermission(req.rbacPermissions, 'erp_inventory', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_inventory', 'view');
+
+      if (!includeSales && !includePurchasing && !includeStock) {
+        res.json({
+          connected: false,
+          source: 'mysql_direct',
+          periodLabel: '',
+          dateFrom: '',
+          dateTo: '',
+          sales: null,
+          purchasing: null,
+          stock: null,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const bypassCache = req.query.refresh === '1';
+      if (isAccurateProviderActive()) {
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        const monthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+        const [salesRes, purchRes, stockRes] = await Promise.allSettled([
+          includeSales ? queryAccurateSalesData({ dateFrom: monthStart, dateTo: todayStr, limit: 15, bypassCache }) : Promise.resolve(null),
+          includePurchasing ? queryAccuratePurchasingData({ dateFrom: monthStart, dateTo: todayStr, limit: 15, bypassCache }) : Promise.resolve(null),
+          includeStock ? queryAccurateWarehouseStock({ summaryOnly: true, bypassCache }) : Promise.resolve(null),
+        ]);
+        const s = salesRes.status === 'fulfilled' ? salesRes.value : null;
+        const p = purchRes.status === 'fulfilled' ? purchRes.value : null;
+        const st = stockRes.status === 'fulfilled' ? stockRes.value : null;
+        res.json({
+          connected: Boolean(s || p || st),
+          source: 'mysql_direct',
+          periodLabel: `${monthStart} → ${todayStr}`,
+          dateFrom: monthStart,
+          dateTo: todayStr,
+          sales: s ? {
+            revenue: Number(s.kpi.totalRevenue || 0),
+            invoiceCount: Number(s.kpi.invoiceCount || 0),
+            paid: Number(s.kpi.totalPaid || 0),
+            receivable: Number(s.kpi.totalReceivable || 0),
+            unpaidCount: Number(s.kpi.unpaidInvoiceCount || 0),
+            overdueAmount: Number(s.kpi.overdueAmount || 0),
+            overdueCount: Number(s.kpi.overdueInvoiceCount || 0),
+            collectionRatePct: s.kpi.totalRevenue > 0 ? (s.kpi.totalPaid / s.kpi.totalRevenue) * 100 : 0,
+          } : null,
+          purchasing: p ? {
+            netPurchase: Number(p.kpi.glNetPurchase || p.kpi.riTotalIdr || 0),
+            apTotal: Number(p.kpi.apSubLedgerTotalIdr || p.kpi.apJournalTotal || 0),
+            apUnpaidCount: Number(p.kpi.apUnpaidInvoiceCount || 0),
+            apOverdueAmount: Number(p.kpi.apOverdueAmountIdr || 0),
+            apOverdueCount: Number(p.kpi.apOverdueInvoiceCount || 0),
+            poOutstandingCount: Number(p.kpi.poOutstandingCount || 0),
+          } : null,
+          stock: st ? {
+            totalActiveSkus: Number(st.totalActiveRows ?? st.totalRows ?? 0),
+            totalQty: (st.warehouses || []).reduce((acc, w) => acc + Number(w.totalQty || 0), 0),
+            zeroStockCount: (st.warehouses || []).reduce((acc, w) => acc + Number(w.zeroStockCount || 0), 0),
+            lowStockCount: (st.warehouses || []).reduce((acc, w) => acc + Number(w.zeroStockCount || 0), 0),
+            warehouseCount: (st.warehouses || []).length,
+          } : null,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const data = await queryErpExecutivePulse({
+        bypassCache,
+        includeSales,
+        includePurchasing,
+        includeStock,
+      });
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal memuat ringkasan ERP.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Read-only ERP Document Detail Drill-Down (Sales & Purchasing documents)
+  app.get('/api/erp/doc-detail', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const rawType = String(req.query.type || '').trim().toLowerCase();
+      const salesTypes = new Set(['si', 'so', 'do', 'sr']);
+      const purchTypes = new Set(['po', 'grn', 'ri', 'pr']);
+      if (!salesTypes.has(rawType) && !purchTypes.has(rawType)) {
+        res.status(400).json({ error: 'Jenis dokumen tidak valid.' });
+        return;
+      }
+      if (salesTypes.has(rawType)) {
+        const ok =
+          hasMenuPermission(req.rbacPermissions, 'erp_sales', 'view') ||
+          hasMenuPermission(req.rbacPermissions, 'erp_bi_sales', 'view');
+        if (!ok) {
+          res.status(403).json({ code: 'FORBIDDEN_ROLE_ACCESS', error: 'Anda tidak memiliki akses ke dokumen Penjualan.' });
+          return;
+        }
+      } else {
+        const ok =
+          hasMenuPermission(req.rbacPermissions, 'erp_purchasing', 'view') ||
+          hasMenuPermission(req.rbacPermissions, 'erp_bi_purchasing', 'view');
+        if (!ok) {
+          res.status(403).json({ code: 'FORBIDDEN_ROLE_ACCESS', error: 'Anda tidak memiliki akses ke dokumen Pembelian.' });
+          return;
+        }
+      }
+
+      const id = Number(req.query.id) || 0;
+      const docNo = typeof req.query.docNo === 'string' ? req.query.docNo : '';
+      const data = await queryErpDocumentDetail({
+        type: rawType as ErpDocDetailType,
+        id,
+        docNo,
+      });
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal mengambil rincian dokumen ERP.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Read-only ERP Customer / Supplier Profile Drill-Down
+  app.get('/api/erp/contact-profile', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const type: 'customer' | 'supplier' = req.query.type === 'supplier' ? 'supplier' : 'customer';
+      const hasAccess =
+        type === 'customer'
+          ? hasMenuPermission(req.rbacPermissions, 'erp_sales', 'view') ||
+            hasMenuPermission(req.rbacPermissions, 'erp_bi_sales', 'view')
+          : hasMenuPermission(req.rbacPermissions, 'erp_purchasing', 'view') ||
+            hasMenuPermission(req.rbacPermissions, 'erp_bi_purchasing', 'view');
+      if (!hasAccess) {
+        res.status(403).json({ code: 'FORBIDDEN_ROLE_ACCESS', error: 'Anda tidak memiliki akses ke profil kontak ERP ini.' });
+        return;
+      }
+      const name = typeof req.query.name === 'string' ? req.query.name : '';
+      const id = Number(req.query.id) || 0;
+      const data = await queryErpContactProfile({ type, name, id });
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal memuat profil kontak ERP.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Read-only Cross-Module Global Search (Ctrl+K) — respects caller's ERP RBAC permissions
+  app.get('/api/erp/global-search', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const limit = Number(req.query.limit) || 12;
+      const allowStock =
+        hasMenuPermission(req.rbacPermissions, 'erp_inventory', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_inventory', 'view');
+      const allowSales =
+        hasMenuPermission(req.rbacPermissions, 'erp_sales', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_sales', 'view');
+      const allowPurchasing =
+        hasMenuPermission(req.rbacPermissions, 'erp_purchasing', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'erp_bi_purchasing', 'view');
+
+      if (!allowStock && !allowSales && !allowPurchasing) {
+        res.json({ query: q, hits: [], fetchedAt: new Date().toISOString() });
+        return;
+      }
+
+      const data = await queryErpGlobalSearch({
+        q,
+        limit,
+        allowStock,
+        allowSales,
+        allowPurchasing,
+      });
+      res.json(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal mencari data ERP.';
       res.status(500).json({ error: message });
     }
   });

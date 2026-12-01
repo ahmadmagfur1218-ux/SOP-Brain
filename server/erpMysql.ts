@@ -58,11 +58,16 @@ export interface ErpColumnMapping {
   allColumns: string[];
 }
 
+export const EXPECTED_ERP_BRIDGE_VERSION = '2026.12.01';
+
 export interface ErpConnectionStatus {
   configured: boolean;
   connected: boolean;
   mode?: 'bridge' | 'direct' | 'accurate';
   stockMode?: 'myerpplus' | 'custom';
+  bridgeVersion?: string | null;
+  expectedBridgeVersion?: string;
+  bridgeUpdateAvailable?: boolean;
   salesSupported?: boolean;
   financeSupported?: boolean;
   assetsSupported?: boolean;
@@ -170,6 +175,7 @@ export interface ErpSalesInvoiceRow {
   date: string;
   dueDate: string;
   customerName: string;
+  salesmanId?: number;
   salesmanName: string;
   warehouse: string;
   currency: string;
@@ -269,6 +275,7 @@ export interface ErpSalesQueryResult {
   salesmanKpiSource?: 'database' | 'sample';
   invoices: ErpSalesInvoiceRow[];
   unpaidInvoices: ErpSalesInvoiceRow[];
+  overdueInvoices?: ErpSalesInvoiceRow[];
   salesOrders: ErpSalesOrderRow[];
   deliveryOrders: ErpDeliveryOrderRow[];
   salesReturns: ErpSalesReturnRow[];
@@ -943,12 +950,15 @@ export async function fetchErpBridgeJson<T>(pathAndQuery: string): Promise<T> {
     headers.Authorization = `Bearer ${bridge.token}`;
   }
 
+  const isHealthCheck = pathAndQuery.startsWith('/health');
+  const timeoutMs = isHealthCheck ? 15000 : 45000;
+
   let res: globalThis.Response;
   try {
     res = await fetch(`${bridge.baseUrl}${pathAndQuery}`, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     const errObj = err as Error & { cause?: { code?: string; message?: string } };
@@ -959,6 +969,12 @@ export async function fetchErpBridgeJson<T>(pathAndQuery: string): Promise<T> {
       .filter(Boolean)
       .join(' · ');
     const fullReason = detail ? `${msg} — ${detail}` : msg;
+    const isTimeout = errObj?.name === 'TimeoutError' || /timeout|aborted/i.test(msg);
+    if (isTimeout) {
+      throw new Error(
+        `Bridge lokal ERP melewati batas waktu ${Math.round(timeoutMs / 1000)} detik (${fullReason}). Pastikan MySQL aktif dan dapat dijangkau oleh erp-mysql-bridge.mjs (cek "pm2 logs nara-erp-bridge"), serta tunnel sedang aktif.`
+      );
+    }
     throw new Error(
       `Tidak dapat menghubungi bridge lokal ERP (${fullReason}). Pastikan skrip "node erp-mysql-bridge.mjs" dan tunnel/reverse proxy domain Anda sedang aktif serta dapat diakses dari internet.`
     );
@@ -1268,6 +1284,7 @@ export async function testErpMysqlConnection(): Promise<ErpConnectionStatus> {
       const data = await fetchErpBridgeJson<{
         connected: boolean;
         stockMode?: 'myerpplus' | 'custom';
+        bridgeVersion?: string;
         salesSupported?: boolean;
         financeSupported?: boolean;
         assetsSupported?: boolean;
@@ -1282,11 +1299,21 @@ export async function testErpMysqlConnection(): Promise<ErpConnectionStatus> {
         error?: string;
       }>('/health');
 
+      const detectedBridgeVersion =
+        typeof data.bridgeVersion === 'string' && data.bridgeVersion.trim()
+          ? data.bridgeVersion.trim()
+          : null;
+      const bridgeUpdateAvailable =
+        Boolean(data.connected) && detectedBridgeVersion !== EXPECTED_ERP_BRIDGE_VERSION;
+
       return {
         configured: true,
         connected: Boolean(data.connected),
         mode: 'bridge',
         stockMode: data.stockMode,
+        bridgeVersion: detectedBridgeVersion,
+        expectedBridgeVersion: EXPECTED_ERP_BRIDGE_VERSION,
+        bridgeUpdateAvailable,
         salesSupported: Boolean(data.salesSupported),
         financeSupported: Boolean(data.financeSupported),
         assetsSupported: Boolean(data.assetsSupported),
@@ -1447,6 +1474,8 @@ const purchasingQueryCache = new Map<string, { expiresAt: number; data: ErpPurch
 const employeesQueryCache = new Map<string, { expiresAt: number; data: ErpEmployeesQueryResult }>();
 let warehousesMasterCache: { expiresAt: number; data: ErpWarehousesMasterResult } | null = null;
 
+const executivePulseCache = new Map<string, { expiresAt: number; data: ErpExecutivePulseResult }>();
+
 export function invalidateErpStockCache(): void {
   stockQueryCache.clear();
   salesQueryCache.clear();
@@ -1454,6 +1483,7 @@ export function invalidateErpStockCache(): void {
   assetsQueryCache.clear();
   purchasingQueryCache.clear();
   employeesQueryCache.clear();
+  executivePulseCache.clear();
   warehousesMasterCache = null;
   cachedColumns = null;
 }
@@ -1611,8 +1641,8 @@ export async function queryErpWarehousesMaster(opts?: {
         const [itemColRows] = await conn.query<RowDataPacket[]>('SHOW COLUMNS FROM `m1_item`');
         const hasBjenis = itemColRows.some((r) => String(r.Field || r.field || '').toLowerCase() === 'bjenis');
         const itemCond = hasBjenis
-          ? "i.baktif = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
-          : 'i.baktif = 1';
+          ? "COALESCE(i.baktif, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+          : 'COALESCE(i.baktif, 0) = 1';
         const [aggRows] = await conn.query<RowDataPacket[]>(
           `SELECT TRIM(COALESCE(s.kgudang, '')) AS kgudang,
                   COUNT(*) AS skuCount,
@@ -1872,12 +1902,12 @@ export async function queryErpWarehouseStock(params?: {
   const data = await withReadOnlyConnection(async (conn) => {
     const mapping = await resolveStockColumns(conn);
     const viewSql = `\`${mapping.viewName}\``;
-    const activeCol = mapping.allColumns.find(
-      (c) => c.toLowerCase() === 'baktif' || c.toLowerCase() === 'aktif'
+    const activeCol = mapping.allColumns.find((c) =>
+      ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif'].includes(c.toLowerCase())
     );
     const jenisCol = mapping.allColumns.find((c) => c.toLowerCase() === 'bjenis');
     const itemBaseConds: string[] = [];
-    if (activeCol) itemBaseConds.push(`\`${activeCol}\` = 1`);
+    if (activeCol) itemBaseConds.push(`COALESCE(\`${activeCol}\`, 0) = 1`);
     if (jenisCol) itemBaseConds.push(`UPPER(TRIM(COALESCE(\`${jenisCol}\`, ''))) = 'P'`);
 
     const whNormExpr = mapping.warehouseCol
@@ -2358,13 +2388,18 @@ export async function queryErpSalesData(params?: {
     qs.set('limit', String(limit));
 
     const raw = await fetchErpBridgeJson<ErpSalesQueryResult>(`/sales?${qs.toString()}`);
+    const derivedOverdue = Array.isArray(raw.overdueInvoices)
+      ? raw.overdueInvoices
+      : (raw.unpaidInvoices || []).filter((u) => u.isOverdue && Number(u.balance || 0) > 0);
     const data: ErpSalesQueryResult = Array.isArray(raw.salesmanKpi)
       ? {
           ...raw,
+          overdueInvoices: derivedOverdue,
           salesmanKpiSource: raw.salesmanKpiSource || 'database',
         }
       : {
           ...raw,
+          overdueInvoices: derivedOverdue,
           ...buildFallbackSalesmanKpi(raw),
         };
     if (salesQueryCache.size > 30) {
@@ -2499,6 +2534,7 @@ export async function queryErpSalesData(params?: {
         si.sitgl AS date,
         si.sitgljatuhtempo AS dueDate,
         COALESCE(NULLIF(TRIM(c.knama), ''), CONCAT('Customer #', si.sicustomer)) AS customerName,
+        COALESCE(si.sibagianpenjualan, 0) AS salesmanId,
         COALESCE(NULLIF(TRIM(sls.knama), ''), '-') AS salesmanName,
         COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse,
         COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency,
@@ -2524,6 +2560,7 @@ export async function queryErpSalesData(params?: {
         si.sitgl AS date,
         si.sitgljatuhtempo AS dueDate,
         COALESCE(NULLIF(TRIM(c.knama), ''), CONCAT('Customer #', si.sicustomer)) AS customerName,
+        COALESCE(si.sibagianpenjualan, 0) AS salesmanId,
         COALESCE(NULLIF(TRIM(sls.knama), ''), '-') AS salesmanName,
         COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse,
         COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency,
@@ -2540,6 +2577,32 @@ export async function queryErpSalesData(params?: {
       ORDER BY si.sitgljatuhtempo ASC, si.sitgl ASC
       LIMIT ?`,
       [...arBinds, limit]
+    );
+
+    const [overdueRows] = await conn.query<RowDataPacket[]>(
+      `SELECT
+        si.siid AS id,
+        si.sinotransaksi AS docNo,
+        si.sitgl AS date,
+        si.sitgljatuhtempo AS dueDate,
+        COALESCE(NULLIF(TRIM(c.knama), ''), CONCAT('Customer #', si.sicustomer)) AS customerName,
+        COALESCE(si.sibagianpenjualan, 0) AS salesmanId,
+        COALESCE(NULLIF(TRIM(sls.knama), ''), '-') AS salesmanName,
+        COALESCE(NULLIF(TRIM(si.sigudang), ''), '-') AS warehouse,
+        COALESCE(NULLIF(TRIM(si.simatauang), ''), 'IDR') AS currency,
+        COALESCE(si.sitotaltransaksi, 0) AS total,
+        COALESCE(si.sijmlbayar, 0) + COALESCE(si.sijmluangmuka, 0) AS paid,
+        GREATEST(0, COALESCE(si.sitotaltransaksi, 0) - COALESCE(si.sijmlbayar, 0) - COALESCE(si.sijmluangmuka, 0)) AS balance,
+        0 AS isPaid,
+        1 AS isOverdue,
+        COALESCE(si.sistatus, 0) AS statusCode
+      FROM m5_si si
+      LEFT JOIN m1_contact c ON c.kid = si.sicustomer
+      LEFT JOIN m1_contact sls ON sls.kid = si.sibagianpenjualan
+      ${arWhereSql} AND si.sitgljatuhtempo IS NOT NULL AND si.sitgljatuhtempo < CURDATE()
+      ORDER BY si.sitgljatuhtempo ASC, si.sitgl ASC
+      LIMIT 500`,
+      arBinds
     );
 
     const soWhere: string[] = ['COALESCE(so.sostatus, 0) NOT IN (6, 12)', 'so.sotgl >= ?'];
@@ -2859,6 +2922,7 @@ export async function queryErpSalesData(params?: {
         date: dt,
         dueDate: formatDateIso(r.dueDate),
         customerName: String(r.customerName || '-'),
+        salesmanId: Number(r.salesmanId || 0),
         salesmanName: String(r.salesmanName || '-'),
         warehouse: String(r.warehouse || '-'),
         currency: String(r.currency || 'IDR'),
@@ -2922,6 +2986,7 @@ export async function queryErpSalesData(params?: {
       salesmanKpiSource: 'database' as const,
       invoices: invRows.map(mapInv),
       unpaidInvoices: unpaidRows.map(mapInv),
+      overdueInvoices: overdueRows.map(mapInv),
       salesOrders: soRows.map((r) => ({
         id: Number(r.id || 0),
         docNo: String(r.docNo || '-'),
@@ -7761,3 +7826,1135 @@ export async function queryErpEmployees(params?: {
   });
   return data;
 }
+
+// ============================================================================
+// NEW READ-ONLY EXECUTIVE PULSE, DOCUMENT DETAIL, CONTACT PROFILE & GLOBAL SEARCH
+// ============================================================================
+
+export interface ErpExecutivePulseResult {
+  connected: boolean;
+  source: 'bridge_native' | 'mysql_direct' | 'bridge_fallback';
+  periodLabel: string;
+  dateFrom: string;
+  dateTo: string;
+  sales: {
+    revenue: number;
+    invoiceCount: number;
+    paid: number;
+    receivable: number;
+    unpaidCount: number;
+    overdueAmount: number;
+    overdueCount: number;
+    collectionRatePct: number;
+  } | null;
+  purchasing: {
+    netPurchase: number;
+    apTotal: number;
+    apUnpaidCount: number;
+    apOverdueAmount: number;
+    apOverdueCount: number;
+    poOutstandingCount: number;
+  } | null;
+  stock: {
+    totalActiveSkus: number;
+    totalQty: number;
+    zeroStockCount: number;
+    lowStockCount: number;
+    warehouseCount: number;
+  } | null;
+  fetchedAt: string;
+  warning?: string;
+}
+
+export async function queryErpExecutivePulse(opts?: {
+  bypassCache?: boolean;
+  includeSales?: boolean;
+  includePurchasing?: boolean;
+  includeStock?: boolean;
+}): Promise<ErpExecutivePulseResult> {
+  const includeSales = opts?.includeSales !== false;
+  const includePurchasing = opts?.includePurchasing !== false;
+  const includeStock = opts?.includeStock !== false;
+  const cacheKey = `pulse:${includeSales ? 1 : 0}:${includePurchasing ? 1 : 0}:${includeStock ? 1 : 0}`;
+
+  if (!opts?.bypassCache) {
+    const cached = executivePulseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+  }
+
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const monthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  const effectiveFrom = monthStart >= ACTIVE_ERP_CUTOFF_DATE ? monthStart : ACTIVE_ERP_CUTOFF_DATE;
+
+  const bridgeCfg = getErpBridgeConfig();
+  if (bridgeCfg.configured) {
+    try {
+      const qs = new URLSearchParams();
+      qs.set('dateFrom', effectiveFrom);
+      qs.set('dateTo', todayStr);
+      const native = await fetchErpBridgeJson<ErpExecutivePulseResult>(
+        `/executive-pulse?${qs.toString()}`
+      );
+      const filtered: ErpExecutivePulseResult = {
+        ...native,
+        sales: includeSales ? native.sales : null,
+        purchasing: includePurchasing ? native.purchasing : null,
+        stock: includeStock ? native.stock : null,
+      };
+      executivePulseCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: filtered });
+      return filtered;
+    } catch {
+      // Graceful fallback for older bridge versions without /executive-pulse
+    }
+  }
+
+  // Fallback (works for both Direct MySQL and older bridge versions via existing endpoints)
+  const [salesRes, purchRes, stockRes] = await Promise.allSettled([
+    includeSales
+      ? queryErpSalesData({ dateFrom: effectiveFrom, dateTo: todayStr, limit: 15, bypassCache: opts?.bypassCache })
+      : Promise.resolve(null),
+    includePurchasing
+      ? queryErpPurchasingData({ dateFrom: effectiveFrom, dateTo: todayStr, limit: 15, bypassCache: opts?.bypassCache })
+      : Promise.resolve(null),
+    includeStock
+      ? queryErpWarehouseStock({ summaryOnly: true, bypassCache: opts?.bypassCache })
+      : Promise.resolve(null),
+  ]);
+
+  const salesData = salesRes.status === 'fulfilled' ? salesRes.value : null;
+  const purchData = purchRes.status === 'fulfilled' ? purchRes.value : null;
+  const stockData = stockRes.status === 'fulfilled' ? stockRes.value : null;
+
+  const salesPulse = salesData
+    ? {
+        revenue: Number(salesData.kpi.totalRevenue || 0),
+        invoiceCount: Number(salesData.kpi.invoiceCount || 0),
+        paid: Number(salesData.kpi.totalPaid || 0),
+        receivable: Number(salesData.kpi.totalReceivable || 0),
+        unpaidCount: Number(salesData.kpi.unpaidInvoiceCount || 0),
+        overdueAmount: Number(salesData.kpi.overdueAmount || 0),
+        overdueCount: Number(salesData.kpi.overdueInvoiceCount || 0),
+        collectionRatePct:
+          salesData.kpi.totalRevenue > 0
+            ? (salesData.kpi.totalPaid / salesData.kpi.totalRevenue) * 100
+            : 0,
+      }
+    : null;
+
+  const purchPulse = purchData
+    ? {
+        netPurchase: Number(purchData.kpi.glNetPurchase || purchData.kpi.riTotalIdr || 0),
+        apTotal: Number(purchData.kpi.apSubLedgerTotalIdr || purchData.kpi.apJournalTotal || 0),
+        apUnpaidCount: Number(purchData.kpi.apUnpaidInvoiceCount || 0),
+        apOverdueAmount: Number(purchData.kpi.apOverdueAmountIdr || 0),
+        apOverdueCount: Number(purchData.kpi.apOverdueInvoiceCount || 0),
+        poOutstandingCount: Number(purchData.kpi.poOutstandingCount || 0),
+      }
+    : null;
+
+  const stockPulse = stockData
+    ? {
+        totalActiveSkus: Number(stockData.totalActiveRows ?? stockData.totalRows ?? 0),
+        totalQty: (stockData.warehouses || []).reduce((s, w) => s + Number(w.totalQty || 0), 0),
+        zeroStockCount: (stockData.warehouses || []).reduce((s, w) => s + Number(w.zeroStockCount || 0), 0),
+        lowStockCount: (stockData.warehouses || []).reduce((s, w) => s + Number(w.zeroStockCount || 0), 0),
+        warehouseCount: (stockData.warehouses || []).length,
+      }
+    : null;
+
+  const anyOk = Boolean(salesPulse || purchPulse || stockPulse);
+  const result: ErpExecutivePulseResult = {
+    connected: anyOk,
+    source: bridgeCfg.configured ? 'bridge_fallback' : 'mysql_direct',
+    periodLabel: `${effectiveFrom} → ${todayStr}`,
+    dateFrom: effectiveFrom,
+    dateTo: todayStr,
+    sales: salesPulse,
+    purchasing: purchPulse,
+    stock: stockPulse,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  if (anyOk) {
+    executivePulseCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: result });
+  }
+  return result;
+}
+
+export type ErpDocDetailType = 'si' | 'so' | 'do' | 'sr' | 'po' | 'grn' | 'ri' | 'pr';
+
+export interface ErpDocDetailLineItem {
+  lineNo: number;
+  itemCode: string;
+  itemName: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+  discount: number;
+  subtotal: number;
+  notes?: string;
+}
+
+export interface ErpDocDetailLinkedDoc {
+  type: ErpDocDetailType;
+  typeLabel: string;
+  id: number;
+  docNo: string;
+  date: string;
+  statusLabel: string;
+  total: number;
+}
+
+export interface ErpDocumentDetailResult {
+  type: ErpDocDetailType;
+  typeLabel: string;
+  id: number;
+  docNo: string;
+  refNo?: string;
+  date: string;
+  dueDate?: string;
+  contactType: 'customer' | 'supplier' | 'internal';
+  contactId?: number;
+  contactName: string;
+  salesmanName?: string;
+  warehouse: string;
+  currency: string;
+  kurs: number;
+  statusCode: number;
+  statusLabel: string;
+  subtotal: number;
+  tax: number;
+  total: number;
+  paid?: number;
+  balance?: number;
+  notes?: string;
+  items: ErpDocDetailLineItem[];
+  linkedDocs: ErpDocDetailLinkedDoc[];
+  bridgeUpgradeRequired?: boolean;
+  fetchedAt: string;
+}
+
+const VALID_DOC_DETAIL_TYPES = new Set<ErpDocDetailType>([
+  'si',
+  'so',
+  'do',
+  'sr',
+  'po',
+  'grn',
+  'ri',
+  'pr',
+]);
+
+const DOC_DETAIL_META: Record<
+  ErpDocDetailType,
+  {
+    label: string;
+    table: string;
+    detailTable: string;
+    contactType: 'customer' | 'supplier' | 'internal';
+    idCandidates: string[];
+    noCandidates: string[];
+    dateCandidates: string[];
+    dueCandidates: string[];
+    contactFkCandidates: string[];
+    warehouseCandidates: string[];
+    totalCandidates: string[];
+    subtotalCandidates: string[];
+    taxCandidates: string[];
+    paidCandidates: string[];
+    statusCandidates: string[];
+    noteCandidates: string[];
+    detailFkCandidates: string[];
+  }
+> = {
+  si: {
+    label: 'Faktur Penjualan (SI)',
+    table: 'm5_si',
+    detailTable: 'm5_si_detail',
+    contactType: 'customer',
+    idCandidates: ['siid', 'id'],
+    noCandidates: ['sino', 'notransaksi', 'docno'],
+    dateCandidates: ['sitgl', 'tanggal'],
+    dueCandidates: ['sijatuhtempo', 'sijtempo', 'jatuhtempo'],
+    contactFkCandidates: ['sikontak', 'idkontak', 'customerid'],
+    warehouseCandidates: ['sigudang', 'kgudang', 'gudang'],
+    totalCandidates: ['sitotal', 'sigrandtotal', 'total'],
+    subtotalCandidates: ['sisubtotal', 'sidpp', 'subtotal'],
+    taxCandidates: ['sippn', 'sitax', 'ppn'],
+    paidCandidates: ['sibayar', 'siterbayar', 'paid'],
+    statusCandidates: ['sistatus', 'status'],
+    noteCandidates: ['siketerangan', 'sinote', 'keterangan'],
+    detailFkCandidates: ['idsi', 'siid'],
+  },
+  so: {
+    label: 'Sales Order (SO)',
+    table: 'm5_so',
+    detailTable: 'm5_so_detail',
+    contactType: 'customer',
+    idCandidates: ['soid', 'id'],
+    noCandidates: ['sono', 'notransaksi', 'docno'],
+    dateCandidates: ['sotgl', 'tanggal'],
+    dueCandidates: ['sotglkirim', 'sotgljtempo'],
+    contactFkCandidates: ['sokontak', 'idkontak'],
+    warehouseCandidates: ['sogudang', 'kgudang', 'gudang'],
+    totalCandidates: ['sototal', 'sograndtotal', 'total'],
+    subtotalCandidates: ['sosubtotal', 'sodpp', 'subtotal'],
+    taxCandidates: ['soppn', 'sotax', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['sostatus', 'status'],
+    noteCandidates: ['soketerangan', 'sonote', 'keterangan'],
+    detailFkCandidates: ['idso', 'soid'],
+  },
+  do: {
+    label: 'Surat Jalan (DO)',
+    table: 'm5_do',
+    detailTable: 'm5_do_detail',
+    contactType: 'customer',
+    idCandidates: ['doid', 'id'],
+    noCandidates: ['dono', 'notransaksi', 'docno'],
+    dateCandidates: ['dotgl', 'tanggal'],
+    dueCandidates: ['dotglkirim'],
+    contactFkCandidates: ['dokontak', 'idkontak'],
+    warehouseCandidates: ['dogudang', 'kgudang', 'gudang'],
+    totalCandidates: ['dototal', 'total'],
+    subtotalCandidates: ['dosubtotal', 'subtotal'],
+    taxCandidates: ['doppn', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['dostatus', 'status'],
+    noteCandidates: ['doketerangan', 'donote', 'keterangan'],
+    detailFkCandidates: ['iddo', 'doid'],
+  },
+  sr: {
+    label: 'Retur Penjualan (SR)',
+    table: 'm5_sr',
+    detailTable: 'm5_sr_detail',
+    contactType: 'customer',
+    idCandidates: ['srid', 'id'],
+    noCandidates: ['srno', 'notransaksi', 'docno'],
+    dateCandidates: ['srtgl', 'tanggal'],
+    dueCandidates: [],
+    contactFkCandidates: ['srkontak', 'idkontak'],
+    warehouseCandidates: ['srgudang', 'kgudang', 'gudang'],
+    totalCandidates: ['srtotal', 'total'],
+    subtotalCandidates: ['srsubtotal', 'subtotal'],
+    taxCandidates: ['srppn', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['srstatus', 'status'],
+    noteCandidates: ['srketerangan', 'keterangan'],
+    detailFkCandidates: ['idsr', 'srid'],
+  },
+  po: {
+    label: 'Purchase Order (PO)',
+    table: 'm4_po',
+    detailTable: 'm4_po_detail',
+    contactType: 'supplier',
+    idCandidates: ['poid', 'id'],
+    noCandidates: ['pono', 'notransaksi', 'docno'],
+    dateCandidates: ['potgl', 'tanggal'],
+    dueCandidates: ['potglkirim', 'poexpecteddate'],
+    contactFkCandidates: ['pokontak', 'idkontak'],
+    warehouseCandidates: ['pogudang', 'kgudang', 'gudang'],
+    totalCandidates: ['pototal', 'pograndtotal', 'total'],
+    subtotalCandidates: ['posubtotal', 'podpp', 'subtotal'],
+    taxCandidates: ['poppn', 'potax', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['postatus', 'status'],
+    noteCandidates: ['poketerangan', 'ponote', 'keterangan'],
+    detailFkCandidates: ['idpo', 'poid'],
+  },
+  grn: {
+    label: 'Goods Receipt Note (GRN)',
+    table: 'm4_grn',
+    detailTable: 'm4_grn_detail',
+    contactType: 'supplier',
+    idCandidates: ['grnid', 'id'],
+    noCandidates: ['grnno', 'notransaksi', 'docno'],
+    dateCandidates: ['grntgl', 'tanggal'],
+    dueCandidates: [],
+    contactFkCandidates: ['grnkontak', 'idkontak'],
+    warehouseCandidates: ['grngudang', 'kgudang', 'gudang'],
+    totalCandidates: ['grntotal', 'total'],
+    subtotalCandidates: ['grnsubtotal', 'subtotal'],
+    taxCandidates: ['grnppn', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['grnstatus', 'status'],
+    noteCandidates: ['grnketerangan', 'keterangan'],
+    detailFkCandidates: ['idgrn', 'grnid'],
+  },
+  ri: {
+    label: 'Faktur Pembelian (RI)',
+    table: 'm4_ri',
+    detailTable: 'm4_ri_detail',
+    contactType: 'supplier',
+    idCandidates: ['riid', 'id'],
+    noCandidates: ['rino', 'notransaksi', 'docno'],
+    dateCandidates: ['ritgl', 'tanggal'],
+    dueCandidates: ['rijatuhtempo', 'rijtempo', 'jatuhtempo'],
+    contactFkCandidates: ['rikontak', 'idkontak'],
+    warehouseCandidates: ['rigudang', 'kgudang', 'gudang'],
+    totalCandidates: ['ritotal', 'rigrandtotal', 'total'],
+    subtotalCandidates: ['risubtotal', 'ridpp', 'subtotal'],
+    taxCandidates: ['rippn', 'ritax', 'ppn'],
+    paidCandidates: ['ribayar', 'riterbayar', 'paid'],
+    statusCandidates: ['ristatus', 'status'],
+    noteCandidates: ['riketerangan', 'rinote', 'keterangan'],
+    detailFkCandidates: ['idri', 'riid'],
+  },
+  pr: {
+    label: 'Purchase Request (PR)',
+    table: 'm4_pr',
+    detailTable: 'm4_pr_detail',
+    contactType: 'internal',
+    idCandidates: ['prid', 'id'],
+    noCandidates: ['prno', 'notransaksi', 'docno'],
+    dateCandidates: ['prtgl', 'tanggal'],
+    dueCandidates: ['prtglbutuh', 'prneededdate'],
+    contactFkCandidates: ['prkontak', 'idkontak'],
+    warehouseCandidates: ['prgudang', 'kgudang', 'gudang'],
+    totalCandidates: ['prtotal', 'total'],
+    subtotalCandidates: ['prsubtotal', 'subtotal'],
+    taxCandidates: ['prppn', 'ppn'],
+    paidCandidates: [],
+    statusCandidates: ['prstatus', 'status'],
+    noteCandidates: ['prketerangan', 'prnote', 'keterangan'],
+    detailFkCandidates: ['idpr', 'prid'],
+  },
+};
+
+function pickColFromList(cols: string[], candidates: string[]): string | null {
+  const lowerMap = new Map(cols.map((c) => [c.toLowerCase(), c]));
+  for (const cand of candidates) {
+    const found = lowerMap.get(cand.toLowerCase());
+    if (found) return found;
+  }
+  return null;
+}
+
+export async function queryErpDocumentDetail(params: {
+  type: ErpDocDetailType;
+  id?: number;
+  docNo?: string;
+}): Promise<ErpDocumentDetailResult> {
+  if (!VALID_DOC_DETAIL_TYPES.has(params.type)) {
+    throw new Error('Jenis dokumen tidak valid.');
+  }
+  const cleanId = Number.isFinite(Number(params.id)) && Number(params.id) > 0 ? Math.floor(Number(params.id)) : 0;
+  const cleanDocNo = String(params.docNo || '').trim().slice(0, 80);
+  if (!cleanId && !cleanDocNo) {
+    throw new Error('ID atau Nomor Dokumen wajib diisi.');
+  }
+
+  const bridgeCfg = getErpBridgeConfig();
+  if (bridgeCfg.configured) {
+    const qs = new URLSearchParams();
+    qs.set('type', params.type);
+    if (cleanId) qs.set('id', String(cleanId));
+    if (cleanDocNo) qs.set('docNo', cleanDocNo);
+    try {
+      return await fetchErpBridgeJson<ErpDocumentDetailResult>(`/doc-detail?${qs.toString()}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/404|tidak ditemukan|endpoint/i.test(msg)) {
+        const meta = DOC_DETAIL_META[params.type];
+        return {
+          type: params.type,
+          typeLabel: meta.label,
+          id: cleanId,
+          docNo: cleanDocNo || `#${cleanId}`,
+          date: '',
+          contactType: meta.contactType,
+          contactName: '-',
+          warehouse: '-',
+          currency: 'IDR',
+          kurs: 1,
+          statusCode: 0,
+          statusLabel: 'Perlu Update Bridge',
+          subtotal: 0,
+          tax: 0,
+          total: 0,
+          items: [],
+          linkedDocs: [],
+          bridgeUpgradeRequired: true,
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+      throw err;
+    }
+  }
+
+  return withReadOnlyConnection(async (conn) => {
+    const meta = DOC_DETAIL_META[params.type];
+    const [hdrColsRes] = await conn.query<RowDataPacket[]>(`SHOW COLUMNS FROM \`${meta.table}\``);
+    const hdrCols = hdrColsRes.map((r) => String(r.Field || '').trim()).filter(Boolean);
+    const idCol = pickColFromList(hdrCols, meta.idCandidates) || hdrCols[0];
+    const noCol = pickColFromList(hdrCols, meta.noCandidates) || idCol;
+    const dateCol = pickColFromList(hdrCols, meta.dateCandidates);
+    const dueCol = pickColFromList(hdrCols, meta.dueCandidates);
+    const contactFk = pickColFromList(hdrCols, meta.contactFkCandidates);
+    const whCol = pickColFromList(hdrCols, meta.warehouseCandidates);
+    const totalCol = pickColFromList(hdrCols, meta.totalCandidates);
+    const subCol = pickColFromList(hdrCols, meta.subtotalCandidates);
+    const taxCol = pickColFromList(hdrCols, meta.taxCandidates);
+    const paidCol = pickColFromList(hdrCols, meta.paidCandidates);
+    const statusCol = pickColFromList(hdrCols, meta.statusCandidates);
+    const noteCol = pickColFromList(hdrCols, meta.noteCandidates);
+    const kursCol = pickColFromList(hdrCols, [`${params.type}kurs`, 'kurs']);
+    const currCol = pickColFromList(hdrCols, [`${params.type}matauang`, 'matauang', 'currency']);
+    const refCol = pickColFromList(hdrCols, [`${params.type}noref`, `${params.type}refno`, 'noref', 'refno']);
+    const salesFk = pickColFromList(hdrCols, ['sisalesman', 'sosalesman', 'idsalesman', 'salesman']);
+
+    const whereSql = cleanId ? `h.\`${idCol}\` = ?` : `TRIM(h.\`${noCol}\`) = ?`;
+    const whereParam = cleanId ? cleanId : cleanDocNo;
+
+    const [hdrRows] = await conn.query<RowDataPacket[]>(
+      `SELECT h.* FROM \`${meta.table}\` h WHERE ${whereSql} LIMIT 1`,
+      [whereParam]
+    );
+    const hdr = hdrRows[0];
+    if (!hdr) {
+      throw new Error(`Dokumen ${meta.label} (${cleanDocNo || cleanId}) tidak ditemukan di ERP.`);
+    }
+
+    const docId = Number(hdr[idCol] || cleanId || 0);
+    const docNo = String(hdr[noCol] || cleanDocNo || `#${docId}`).trim();
+    const kurs = kursCol && Number(hdr[kursCol]) > 0 ? Number(hdr[kursCol]) : 1;
+
+    let contactName = '-';
+    const contactId = contactFk ? Number(hdr[contactFk] || 0) : 0;
+    if (contactId > 0) {
+      try {
+        const [cRows] = await conn.query<RowDataPacket[]>(
+          `SELECT knama FROM m1_contact WHERE kid = ? LIMIT 1`,
+          [contactId]
+        );
+        if (cRows[0]?.knama) contactName = String(cRows[0].knama).trim();
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    let salesmanName = '';
+    const salesId = salesFk ? Number(hdr[salesFk] || 0) : 0;
+    if (salesId > 0) {
+      try {
+        const [sRows] = await conn.query<RowDataPacket[]>(
+          `SELECT knama FROM m1_contact WHERE kid = ? LIMIT 1`,
+          [salesId]
+        );
+        if (sRows[0]?.knama) salesmanName = String(sRows[0].knama).trim();
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    let warehouse = whCol ? String(hdr[whCol] || '').trim() : '';
+    if (warehouse) {
+      try {
+        const [wRows] = await conn.query<RowDataPacket[]>(
+          `SELECT wnama FROM m1_warehouse WHERE wkode = ? LIMIT 1`,
+          [warehouse]
+        );
+        if (wRows[0]?.wnama) warehouse = String(wRows[0].wnama).trim();
+      } catch {
+        // Keep raw code
+      }
+    }
+
+    // Fetch line items
+    const items: ErpDocDetailLineItem[] = [];
+    try {
+      const [detColsRes] = await conn.query<RowDataPacket[]>(`SHOW COLUMNS FROM \`${meta.detailTable}\``);
+      const detCols = detColsRes.map((r) => String(r.Field || '').trim()).filter(Boolean);
+      const fkCol = pickColFromList(detCols, meta.detailFkCandidates);
+      const itemFkCol = pickColFromList(detCols, ['idbarang', 'bid', 'itemid']);
+      const qtyCol = pickColFromList(detCols, ['jumlah', 'qty', 'djumlah', 'qtyorder', 'qtykirim', 'qtyterima']);
+      const unitCol = pickColFromList(detCols, ['satuan', 'dsatuan', 'unit']);
+      const priceCol = pickColFromList(detCols, ['harga', 'dharga', 'price', 'hargasatuan']);
+      const discCol = pickColFromList(detCols, ['diskon', 'ddiskon', 'disc', 'diskonrp']);
+      const lineTotalCol = pickColFromList(detCols, ['subtotal', 'dsubtotal', 'jumlahharga', 'total', 'dtotal']);
+      const lineNoteCol = pickColFromList(detCols, ['keterangan', 'dketerangan', 'catatan']);
+
+      if (fkCol && docId > 0) {
+        const itemJoin = itemFkCol ? `LEFT JOIN m1_item i ON i.bid = d.\`${itemFkCol}\`` : '';
+        const [detRows] = await conn.query<RowDataPacket[]>(
+          `SELECT d.*, ${itemFkCol ? "COALESCE(i.bkode, '') AS _itemCode, COALESCE(i.bnama, '') AS _itemName, COALESCE(i.bsatuan, '') AS _itemUnit" : "'' AS _itemCode, '' AS _itemName, '' AS _itemUnit"}
+           FROM \`${meta.detailTable}\` d ${itemJoin}
+           WHERE d.\`${fkCol}\` = ?
+           LIMIT 200`,
+          [docId]
+        );
+        detRows.forEach((r, idx) => {
+          const qty = qtyCol ? Number(r[qtyCol] || 0) : 0;
+          const unitPrice = priceCol ? Number(r[priceCol] || 0) * kurs : 0;
+          const discount = discCol ? Number(r[discCol] || 0) * kurs : 0;
+          const rawSub = lineTotalCol ? Number(r[lineTotalCol] || 0) * kurs : Math.max(0, qty * unitPrice - discount);
+          items.push({
+            lineNo: idx + 1,
+            itemCode: String(r._itemCode || (itemFkCol ? r[itemFkCol] : '') || '-').trim(),
+            itemName: String(r._itemName || (lineNoteCol ? r[lineNoteCol] : '') || `Item #${idx + 1}`).trim(),
+            qty,
+            unit: String((unitCol && r[unitCol]) || r._itemUnit || 'Pcs').trim(),
+            unitPrice,
+            discount,
+            subtotal: rawSub,
+            notes: lineNoteCol && r[lineNoteCol] ? String(r[lineNoteCol]).trim() : undefined,
+          });
+        });
+      }
+    } catch {
+      // Detail table optional
+    }
+
+    const rawTotal = totalCol ? Number(hdr[totalCol] || 0) * kurs : items.reduce((s, it) => s + it.subtotal, 0);
+    const rawSub = subCol ? Number(hdr[subCol] || 0) * kurs : items.reduce((s, it) => s + it.subtotal, 0);
+    const rawTax = taxCol ? Number(hdr[taxCol] || 0) * kurs : Math.max(0, rawTotal - rawSub);
+    const rawPaid = paidCol ? Number(hdr[paidCol] || 0) * kurs : undefined;
+    const statusCode = statusCol ? Number(hdr[statusCol] || 0) : 0;
+
+    return {
+      type: params.type,
+      typeLabel: meta.label,
+      id: docId,
+      docNo,
+      refNo: refCol && hdr[refCol] ? String(hdr[refCol]).trim() : undefined,
+      date: dateCol ? String(hdr[dateCol] || '').slice(0, 10) : '',
+      dueDate: dueCol ? String(hdr[dueCol] || '').slice(0, 10) : undefined,
+      contactType: meta.contactType,
+      contactId: contactId || undefined,
+      contactName,
+      salesmanName: salesmanName || undefined,
+      warehouse: warehouse || '-',
+      currency: currCol && hdr[currCol] ? String(hdr[currCol]).trim() : 'IDR',
+      kurs,
+      statusCode,
+      statusLabel: formatM0StatusLabel(statusCode),
+      subtotal: rawSub,
+      tax: rawTax,
+      total: rawTotal,
+      paid: rawPaid,
+      balance: rawPaid !== undefined ? Math.max(0, rawTotal - rawPaid) : undefined,
+      notes: noteCol && hdr[noteCol] ? String(hdr[noteCol]).trim() : undefined,
+      items,
+      linkedDocs: [],
+      fetchedAt: new Date().toISOString(),
+    };
+  });
+}
+
+export interface ErpContactProfileDocRow {
+  type: ErpDocDetailType;
+  id: number;
+  docNo: string;
+  date: string;
+  dueDate?: string;
+  total: number;
+  paid: number;
+  balance: number;
+  isOverdue: boolean;
+  statusLabel: string;
+}
+
+export interface ErpContactProfileResult {
+  contactType: 'customer' | 'supplier';
+  contactId: number;
+  code: string;
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  summary: {
+    invoiceCount: number;
+    totalVolume: number;
+    totalPaid: number;
+    openBalance: number;
+    overdueCount: number;
+    overdueAmount: number;
+    paymentRatePct: number;
+  };
+  recentDocs: ErpContactProfileDocRow[];
+  fetchedAt: string;
+}
+
+export async function queryErpContactProfile(params: {
+  type: 'customer' | 'supplier';
+  name: string;
+  id?: number;
+}): Promise<ErpContactProfileResult> {
+  const contactType: 'customer' | 'supplier' = params.type === 'supplier' ? 'supplier' : 'customer';
+  const cleanName = String(params.name || '').trim().slice(0, 140);
+  const cleanId = Number.isFinite(Number(params.id)) && Number(params.id) > 0 ? Math.floor(Number(params.id)) : 0;
+  if (!cleanName && !cleanId) {
+    throw new Error('Nama atau ID kontak wajib diisi.');
+  }
+
+  const bridgeCfg = getErpBridgeConfig();
+  if (bridgeCfg.configured) {
+    const qs = new URLSearchParams();
+    qs.set('type', contactType);
+    if (cleanName) qs.set('name', cleanName);
+    if (cleanId) qs.set('id', String(cleanId));
+    try {
+      return await fetchErpBridgeJson<ErpContactProfileResult>(`/contact-profile?${qs.toString()}`);
+    } catch {
+      // Fallback using existing sales/purchasing query
+      if (contactType === 'customer') {
+        const sales = await queryErpSalesData({ search: cleanName, limit: 60 });
+        const matched = [...sales.invoices, ...sales.unpaidInvoices].filter((inv, idx, arr) => {
+          const same = inv.customerName.toLowerCase().includes(cleanName.toLowerCase());
+          return same && arr.findIndex((x) => x.id === inv.id && x.docNo === inv.docNo) === idx;
+        });
+        const totalVolume = matched.reduce((s, r) => s + (r.total || 0), 0);
+        const totalPaid = matched.reduce((s, r) => s + (r.paid || 0), 0);
+        const openBalance = matched.reduce((s, r) => s + (r.balance || 0), 0);
+        const overdueList = matched.filter((r) => r.isOverdue && r.balance > 0);
+        return {
+          contactType: 'customer',
+          contactId: cleanId,
+          code: '',
+          name: cleanName,
+          phone: '',
+          email: '',
+          address: '',
+          summary: {
+            invoiceCount: matched.length,
+            totalVolume,
+            totalPaid,
+            openBalance,
+            overdueCount: overdueList.length,
+            overdueAmount: overdueList.reduce((s, r) => s + (r.balance || 0), 0),
+            paymentRatePct: totalVolume > 0 ? (totalPaid / totalVolume) * 100 : 0,
+          },
+          recentDocs: matched.slice(0, 25).map((r) => ({
+            type: 'si',
+            id: r.id,
+            docNo: r.docNo,
+            date: r.date,
+            dueDate: r.dueDate,
+            total: r.total,
+            paid: r.paid,
+            balance: r.balance,
+            isOverdue: r.isOverdue,
+            statusLabel: r.statusLabel,
+          })),
+          fetchedAt: new Date().toISOString(),
+        };
+      }
+      const purch = await queryErpPurchasingData({ search: cleanName, limit: 60 });
+      const matched = [...purch.invoices, ...purch.unpaidInvoices].filter((inv, idx, arr) => {
+        const same = inv.supplierName.toLowerCase().includes(cleanName.toLowerCase());
+        return same && arr.findIndex((x) => x.id === inv.id && x.docNo === inv.docNo) === idx;
+      });
+      const totalVolume = matched.reduce((s, r) => s + (r.totalIdr || 0), 0);
+      const totalPaid = matched.reduce((s, r) => s + (r.paidIdr || 0), 0);
+      const openBalance = matched.reduce((s, r) => s + (r.balanceIdr || 0), 0);
+      const overdueList = matched.filter((r) => r.isOverdue && r.balanceIdr > 0);
+      return {
+        contactType: 'supplier',
+        contactId: cleanId,
+        code: '',
+        name: cleanName,
+        phone: '',
+        email: '',
+        address: '',
+        summary: {
+          invoiceCount: matched.length,
+          totalVolume,
+          totalPaid,
+          openBalance,
+          overdueCount: overdueList.length,
+          overdueAmount: overdueList.reduce((s, r) => s + (r.balanceIdr || 0), 0),
+          paymentRatePct: totalVolume > 0 ? (totalPaid / totalVolume) * 100 : 0,
+        },
+        recentDocs: matched.slice(0, 25).map((r) => ({
+          type: 'ri',
+          id: r.id,
+          docNo: r.docNo,
+          date: r.date,
+          dueDate: r.dueDate,
+          total: r.totalIdr,
+          paid: r.paidIdr,
+          balance: r.balanceIdr,
+          isOverdue: r.isOverdue,
+          statusLabel: r.statusLabel,
+        })),
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  return withReadOnlyConnection(async (conn) => {
+    const [cColsRes] = await conn.query<RowDataPacket[]>('SHOW COLUMNS FROM `m1_contact`');
+    const cCols = cColsRes.map((r) => String(r.Field || '').trim()).filter(Boolean);
+    const idCol = pickColFromList(cCols, ['kid', 'id']) || 'kid';
+    const codeCol = pickColFromList(cCols, ['kkode', 'kode']);
+    const nameCol = pickColFromList(cCols, ['knama', 'nama']) || 'knama';
+    const phoneCol = pickColFromList(cCols, ['ktelp', 'khp', 'telepon', 'phone', 'ktelepon']);
+    const emailCol = pickColFromList(cCols, ['kemail', 'email']);
+    const addrCol = pickColFromList(cCols, ['kalamat', 'alamat', 'address']);
+
+    const [cRows] = await conn.query<RowDataPacket[]>(
+      cleanId
+        ? `SELECT * FROM m1_contact WHERE \`${idCol}\` = ? LIMIT 1`
+        : `SELECT * FROM m1_contact WHERE LOWER(TRIM(\`${nameCol}\`)) = LOWER(?) OR \`${nameCol}\` LIKE ? ORDER BY CASE WHEN LOWER(TRIM(\`${nameCol}\`)) = LOWER(?) THEN 0 ELSE 1 END LIMIT 1`,
+      cleanId ? [cleanId] : [cleanName, `%${cleanName}%`, cleanName]
+    );
+    const contact = cRows[0];
+    const resolvedId = contact ? Number(contact[idCol] || 0) : cleanId;
+    const resolvedName = contact ? String(contact[nameCol] || cleanName).trim() : cleanName;
+
+    const tbl = contactType === 'customer' ? 'm5_si' : 'm4_ri';
+    const pfx = contactType === 'customer' ? 'si' : 'ri';
+    const docType: ErpDocDetailType = contactType === 'customer' ? 'si' : 'ri';
+
+    let recentDocs: ErpContactProfileDocRow[] = [];
+    let invoiceCount = 0;
+    let totalVolume = 0;
+    let totalPaid = 0;
+    let openBalance = 0;
+    let overdueCount = 0;
+    let overdueAmount = 0;
+
+    if (resolvedId > 0) {
+      try {
+        const [dColsRes] = await conn.query<RowDataPacket[]>(`SHOW COLUMNS FROM \`${tbl}\``);
+        const dCols = dColsRes.map((r) => String(r.Field || '').trim()).filter(Boolean);
+        const docIdCol = pickColFromList(dCols, [`${pfx}id`, 'id']) || `${pfx}id`;
+        const docNoCol = pickColFromList(dCols, [`${pfx}no`, 'notransaksi']) || docIdCol;
+        const docDateCol = pickColFromList(dCols, [`${pfx}tgl`, 'tanggal']) || `${pfx}tgl`;
+        const docDueCol = pickColFromList(dCols, [`${pfx}jatuhtempo`, `${pfx}jtempo`, 'jatuhtempo']);
+        const fkCol = pickColFromList(dCols, [`${pfx}kontak`, 'idkontak']) || `${pfx}kontak`;
+        const totCol = pickColFromList(dCols, [`${pfx}total`, `${pfx}grandtotal`, 'total']) || `${pfx}total`;
+        const paidCol = pickColFromList(dCols, [`${pfx}bayar`, `${pfx}terbayar`, 'paid']);
+        const statCol = pickColFromList(dCols, [`${pfx}status`, 'status']);
+        const kursCol = pickColFromList(dCols, [`${pfx}kurs`, 'kurs']);
+        const kursExpr = kursCol ? `COALESCE(NULLIF(\`${kursCol}\`, 0), 1)` : '1';
+        const statusWhere = statCol ? `AND COALESCE(\`${statCol}\`, 0) NOT IN (6, 12)` : '';
+
+        const [rows] = await conn.query<RowDataPacket[]>(
+          `SELECT
+            \`${docIdCol}\` AS id,
+            \`${docNoCol}\` AS docNo,
+            \`${docDateCol}\` AS docDate,
+            ${docDueCol ? `\`${docDueCol}\`` : 'NULL'} AS dueDate,
+            COALESCE(\`${totCol}\`, 0) * ${kursExpr} AS totalIdr,
+            ${paidCol ? `COALESCE(\`${paidCol}\`, 0) * ${kursExpr}` : '0'} AS paidIdr,
+            ${statCol ? `COALESCE(\`${statCol}\`, 0)` : '0'} AS statusCode
+           FROM \`${tbl}\`
+           WHERE \`${fkCol}\` = ? ${statusWhere}
+           ORDER BY \`${docDateCol}\` DESC, \`${docIdCol}\` DESC
+           LIMIT 50`,
+          [resolvedId]
+        );
+        const todayStr = new Date().toISOString().slice(0, 10);
+        recentDocs = rows.map((r) => {
+          const total = Number(r.totalIdr || 0);
+          const paid = Number(r.paidIdr || 0);
+          const balance = Math.max(0, total - paid);
+          const dueDate = r.dueDate ? String(r.dueDate).slice(0, 10) : '';
+          const isOverdue = balance > 1 && Boolean(dueDate && dueDate < todayStr);
+          invoiceCount += 1;
+          totalVolume += total;
+          totalPaid += paid;
+          openBalance += balance;
+          if (isOverdue) {
+            overdueCount += 1;
+            overdueAmount += balance;
+          }
+          return {
+            type: docType,
+            id: Number(r.id || 0),
+            docNo: String(r.docNo || '').trim(),
+            date: String(r.docDate || '').slice(0, 10),
+            dueDate: dueDate || undefined,
+            total,
+            paid,
+            balance,
+            isOverdue,
+            statusLabel: formatM0StatusLabel(Number(r.statusCode || 0)),
+          };
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return {
+      contactType,
+      contactId: resolvedId,
+      code: contact && codeCol ? String(contact[codeCol] || '').trim() : '',
+      name: resolvedName,
+      phone: contact && phoneCol ? String(contact[phoneCol] || '').trim() : '',
+      email: contact && emailCol ? String(contact[emailCol] || '').trim() : '',
+      address: contact && addrCol ? String(contact[addrCol] || '').trim() : '',
+      summary: {
+        invoiceCount,
+        totalVolume,
+        totalPaid,
+        openBalance,
+        overdueCount,
+        overdueAmount,
+        paymentRatePct: totalVolume > 0 ? (totalPaid / totalVolume) * 100 : 0,
+      },
+      recentDocs: recentDocs.slice(0, 25),
+      fetchedAt: new Date().toISOString(),
+    };
+  });
+}
+
+export interface ErpGlobalSearchHit {
+  category: 'stock' | 'sales_invoice' | 'sales_order' | 'delivery_order' | 'purchase_order' | 'purchase_invoice' | 'contact';
+  id: number;
+  title: string;
+  subtitle: string;
+  meta: string;
+  docType?: ErpDocDetailType;
+  contactType?: 'customer' | 'supplier';
+  amount?: number;
+}
+
+export interface ErpGlobalSearchResult {
+  query: string;
+  hits: ErpGlobalSearchHit[];
+  fetchedAt: string;
+}
+
+export async function queryErpGlobalSearch(params: {
+  q: string;
+  limit?: number;
+  allowStock?: boolean;
+  allowSales?: boolean;
+  allowPurchasing?: boolean;
+}): Promise<ErpGlobalSearchResult> {
+  const q = String(params.q || '').trim().slice(0, 80);
+  const limit = Math.max(3, Math.min(25, Number(params.limit) || 12));
+  if (q.length < 2) {
+    return { query: q, hits: [], fetchedAt: new Date().toISOString() };
+  }
+
+  const allowStock = params.allowStock !== false;
+  const allowSales = params.allowSales !== false;
+  const allowPurchasing = params.allowPurchasing !== false;
+
+  const filterHitsByAccess = (hits: ErpGlobalSearchHit[]) =>
+    hits.filter((h) => {
+      if (h.category === 'stock') return allowStock;
+      if (h.category === 'sales_invoice' || h.category === 'sales_order' || h.category === 'delivery_order') return allowSales;
+      if (h.category === 'purchase_order' || h.category === 'purchase_invoice') return allowPurchasing;
+      if (h.category === 'contact') return allowSales || allowPurchasing;
+      return true;
+    });
+
+  const bridgeCfg = getErpBridgeConfig();
+  if (bridgeCfg.configured) {
+    try {
+      const qs = new URLSearchParams();
+      qs.set('q', q);
+      qs.set('limit', String(limit));
+      const native = await fetchErpBridgeJson<ErpGlobalSearchResult>(`/global-search?${qs.toString()}`);
+      return {
+        ...native,
+        hits: filterHitsByAccess(native.hits || []),
+      };
+    } catch {
+      // Fallback for older bridge versions without /global-search
+      const hits: ErpGlobalSearchHit[] = [];
+      const [stockRes, salesRes, purchRes] = await Promise.allSettled([
+        allowStock ? queryErpWarehouseStock({ search: q, limit: 6 }) : Promise.resolve(null),
+        allowSales ? queryErpSalesData({ search: q, limit: 6 }) : Promise.resolve(null),
+        allowPurchasing ? queryErpPurchasingData({ search: q, limit: 6 }) : Promise.resolve(null),
+      ]);
+      if (stockRes.status === 'fulfilled' && stockRes.value) {
+        for (const it of stockRes.value.items.slice(0, 6)) {
+          hits.push({
+            category: 'stock',
+            id: 0,
+            title: `${it.code} · ${it.name}`,
+            subtitle: `${it.warehouse} · ${it.category || 'Aktif'}`,
+            meta: `${it.qty.toLocaleString('id-ID')} ${it.unit}`,
+          });
+        }
+      }
+      if (salesRes.status === 'fulfilled' && salesRes.value) {
+        for (const inv of salesRes.value.invoices.slice(0, 5)) {
+          hits.push({
+            category: 'sales_invoice',
+            id: inv.id,
+            docType: 'si',
+            title: inv.docNo,
+            subtitle: inv.customerName,
+            meta: `${inv.date} · Rp ${Math.round(inv.total).toLocaleString('id-ID')}`,
+            amount: inv.total,
+          });
+        }
+        for (const so of salesRes.value.salesOrders.slice(0, 4)) {
+          hits.push({
+            category: 'sales_order',
+            id: so.id,
+            docType: 'so',
+            title: so.docNo,
+            subtitle: so.customerName,
+            meta: `${so.date} · ${so.statusLabel}`,
+            amount: so.total,
+          });
+        }
+      }
+      if (purchRes.status === 'fulfilled' && purchRes.value) {
+        for (const po of purchRes.value.purchaseOrders.slice(0, 5)) {
+          hits.push({
+            category: 'purchase_order',
+            id: po.id,
+            docType: 'po',
+            title: po.docNo,
+            subtitle: po.supplierName,
+            meta: `${po.date} · ${po.statusLabel}`,
+            amount: po.totalIdr,
+          });
+        }
+        for (const ri of purchRes.value.invoices.slice(0, 4)) {
+          hits.push({
+            category: 'purchase_invoice',
+            id: ri.id,
+            docType: 'ri',
+            title: ri.docNo,
+            subtitle: ri.supplierName,
+            meta: `${ri.date} · Rp ${Math.round(ri.totalIdr).toLocaleString('id-ID')}`,
+            amount: ri.totalIdr,
+          });
+        }
+      }
+      return { query: q, hits: hits.slice(0, limit * 2), fetchedAt: new Date().toISOString() };
+    }
+  }
+
+  return withReadOnlyConnection(async (conn) => {
+    const like = `%${q}%`;
+    const hits: ErpGlobalSearchHit[] = [];
+
+    if (allowStock) {
+      try {
+        const [itemCols] = await conn.query<RowDataPacket[]>('SHOW COLUMNS FROM `m1_item`');
+        const hasBjenis = itemCols.some((c) => String(c.Field || '').toLowerCase() === 'bjenis');
+        const activeFilter = hasBjenis
+          ? "COALESCE(i.baktif, 0) = 1 AND UPPER(TRIM(COALESCE(i.bjenis, ''))) = 'P'"
+          : 'COALESCE(i.baktif, 0) = 1';
+        const [rows] = await conn.query<RowDataPacket[]>(
+          `SELECT i.bid, i.bkode, i.bnama, COALESCE(i.bsatuan, 'Pcs') AS bsatuan, COALESCE(SUM(CASE WHEN LOWER(REPLACE(REPLACE(COALESCE(s.kgudang, ''), ' ', ''), '-', '')) NOT LIKE '%intransit%' THEN s.stok ELSE 0 END), 0) AS totalQty
+           FROM m1_item i
+           LEFT JOIN m1_item_stock_warehouse s ON s.idbarang = i.bid
+           WHERE ${activeFilter} AND (i.bkode LIKE ? OR i.bnama LIKE ?)
+           GROUP BY i.bid, i.bkode, i.bnama, i.bsatuan
+           ORDER BY i.bnama ASC
+           LIMIT 6`,
+          [like, like]
+        );
+        for (const r of rows) {
+          hits.push({
+            category: 'stock',
+            id: Number(r.bid || 0),
+            title: `${String(r.bkode || '').trim()} · ${String(r.bnama || '').trim()}`,
+            subtitle: 'Stok Barang Aktif (Gudang Fisik)',
+            meta: `${Number(r.totalQty || 0).toLocaleString('id-ID')} ${String(r.bsatuan || 'Pcs')}`,
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    if (allowSales) {
+      try {
+        const [siRows] = await conn.query<RowDataPacket[]>(
+          `SELECT si.siid, si.sino, si.sitgl, si.sitotal, COALESCE(c.knama, '-') AS cust
+           FROM m5_si si LEFT JOIN m1_contact c ON c.kid = si.sikontak
+           WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12) AND (si.sino LIKE ? OR c.knama LIKE ?)
+           ORDER BY si.sitgl DESC LIMIT 5`,
+          [like, like]
+        );
+        for (const r of siRows) {
+          hits.push({
+            category: 'sales_invoice',
+            id: Number(r.siid || 0),
+            docType: 'si',
+            title: String(r.sino || '').trim(),
+            subtitle: String(r.cust || '-').trim(),
+            meta: `${String(r.sitgl || '').slice(0, 10)} · Rp ${Math.round(Number(r.sitotal || 0)).toLocaleString('id-ID')}`,
+            amount: Number(r.sitotal || 0),
+          });
+        }
+      } catch {}
+      try {
+        const [soRows] = await conn.query<RowDataPacket[]>(
+          `SELECT so.soid, so.sono, so.sotgl, so.sototal, COALESCE(c.knama, '-') AS cust
+           FROM m5_so so LEFT JOIN m1_contact c ON c.kid = so.sokontak
+           WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12) AND (so.sono LIKE ? OR c.knama LIKE ?)
+           ORDER BY so.sotgl DESC LIMIT 4`,
+          [like, like]
+        );
+        for (const r of soRows) {
+          hits.push({
+            category: 'sales_order',
+            id: Number(r.soid || 0),
+            docType: 'so',
+            title: String(r.sono || '').trim(),
+            subtitle: String(r.cust || '-').trim(),
+            meta: `${String(r.sotgl || '').slice(0, 10)} · Rp ${Math.round(Number(r.sototal || 0)).toLocaleString('id-ID')}`,
+            amount: Number(r.sototal || 0),
+          });
+        }
+      } catch {}
+    }
+
+    if (allowPurchasing) {
+      try {
+        const [poRows] = await conn.query<RowDataPacket[]>(
+          `SELECT po.poid, po.pono, po.potgl, po.pototal, COALESCE(c.knama, '-') AS supp
+           FROM m4_po po LEFT JOIN m1_contact c ON c.kid = po.pokontak
+           WHERE COALESCE(po.postatus, 0) NOT IN (6, 12) AND (po.pono LIKE ? OR c.knama LIKE ?)
+           ORDER BY po.potgl DESC LIMIT 5`,
+          [like, like]
+        );
+        for (const r of poRows) {
+          hits.push({
+            category: 'purchase_order',
+            id: Number(r.poid || 0),
+            docType: 'po',
+            title: String(r.pono || '').trim(),
+            subtitle: String(r.supp || '-').trim(),
+            meta: `${String(r.potgl || '').slice(0, 10)} · Rp ${Math.round(Number(r.pototal || 0)).toLocaleString('id-ID')}`,
+            amount: Number(r.pototal || 0),
+          });
+        }
+      } catch {}
+    }
+
+    if (allowSales || allowPurchasing) {
+      try {
+        const [cRows] = await conn.query<RowDataPacket[]>(
+          `SELECT kid, kkode, knama FROM m1_contact WHERE knama LIKE ? OR kkode LIKE ? ORDER BY knama ASC LIMIT 5`,
+          [like, like]
+        );
+        for (const r of cRows) {
+          hits.push({
+            category: 'contact',
+            id: Number(r.kid || 0),
+            contactType: allowSales ? 'customer' : 'supplier',
+            title: String(r.knama || '').trim(),
+            subtitle: String(r.kkode || 'Kontak ERP').trim(),
+            meta: 'Profil Kontak ERP',
+          });
+        }
+      } catch {}
+    }
+
+    return {
+      query: q,
+      hits: hits.slice(0, limit * 2),
+      fetchedAt: new Date().toISOString(),
+    };
+  });
+}
+

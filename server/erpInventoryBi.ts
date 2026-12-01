@@ -230,7 +230,7 @@ export async function queryErpInventoryBiData(options: {
       ? rawDateTo
       : new Date().toISOString().slice(0, 10);
 
-  const cacheKey = `${dateFrom}|${dateTo}`;
+  const cacheKey = `inv_bi_v3_${dateFrom}|${dateTo}`;
   if (!options.bypassCache) {
     const cached = inventoryBiCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -313,7 +313,7 @@ export async function queryErpInventoryBiData(options: {
     const itemCodeCol = pickColumn(itemCols, ['bkode', 'kode', 'kodebarang']) || 'bkode';
     const itemNameCol = pickColumn(itemCols, ['bnama', 'nama', 'namabarang']) || 'bnama';
     const itemUnitCol = pickColumn(itemCols, ['bsatuan', 'bsatuankecil', 'satuan']);
-    const itemActiveCol = pickColumn(itemCols, ['baktif', 'aktif']);
+    const itemActiveCol = pickColumn(itemCols, ['baktif', 'aktif', 'is_active', 'bisaktif', 'statusaktif']);
     const itemJenisCol = pickColumn(itemCols, ['bjenis']);
     const itemCatCol = pickColumn(itemCols, ['bkategori', 'idkategori', 'kategoribarang', 'bgolongan']);
     const itemCostCol = pickColumn(itemCols, [
@@ -422,7 +422,7 @@ export async function queryErpInventoryBiData(options: {
               ) AS lastPrice
              FROM m4_ri_detail d
              INNER JOIN m4_ri ri ON ri.riid = d.\`${riDetFk}\`
-             WHERE COALESCE(ri.ristatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(ri.ristatus, 0) IN (2, 3, 4, 7)
                AND COALESCE(d.\`${riPriceCol}\`, 0) > 0
              GROUP BY d.\`${riItemCol}\``
           );
@@ -439,7 +439,7 @@ export async function queryErpInventoryBiData(options: {
 
     // Query active physical product master + stock by warehouse
     const itemConds: string[] = [];
-    if (itemActiveCol) itemConds.push(`COALESCE(i.\`${itemActiveCol}\`, 1) = 1`);
+    if (itemActiveCol) itemConds.push(`COALESCE(i.\`${itemActiveCol}\`, 0) = 1`);
     if (itemJenisCol) itemConds.push(`UPPER(TRIM(COALESCE(i.\`${itemJenisCol}\`, ''))) = 'P'`);
     const itemWhereSql = itemConds.length > 0 ? `WHERE ${itemConds.join(' AND ')}` : '';
 
@@ -667,7 +667,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(${valExpr}), 0) AS val
              FROM m4_grn_detail d
              INNER JOIN m4_grn grn ON grn.grnid = d.\`${fk}\`
-             WHERE COALESCE(grn.grnstatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(grn.grnstatus, 0) IN (2, 3, 4, 7)
                AND grn.grntgl >= ? AND grn.grntgl <= ?
              GROUP BY DATE_FORMAT(grn.grntgl, '%Y-%m')`,
             [dateFrom, dateTo]
@@ -685,7 +685,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(COALESCE(d.\`${qtyCol}\`, 0)), 0) AS qty
              FROM m4_grn_detail d
              INNER JOIN m4_grn grn ON grn.grnid = d.\`${fk}\`
-             WHERE COALESCE(grn.grnstatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(grn.grnstatus, 0) IN (2, 3, 4, 7)
                AND grn.grntgl >= ? AND grn.grntgl <= ?
              GROUP BY d.\`${itemFk}\``,
             [dateFrom, dateTo]
@@ -721,7 +721,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(${valExpr}), 0) AS val
              FROM m4_ri_detail d
              INNER JOIN m4_ri ri ON ri.riid = d.\`${fk}\`
-             WHERE COALESCE(ri.ristatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(ri.ristatus, 0) IN (2, 3, 4, 7)
                AND ri.ritgl >= ? AND ri.ritgl <= ?
              GROUP BY DATE_FORMAT(ri.ritgl, '%Y-%m')`,
             [dateFrom, dateTo]
@@ -738,7 +738,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(COALESCE(d.\`${qtyCol}\`, 0)), 0) AS qty
              FROM m4_ri_detail d
              INNER JOIN m4_ri ri ON ri.riid = d.\`${fk}\`
-             WHERE COALESCE(ri.ristatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(ri.ristatus, 0) IN (2, 3, 4, 7)
                AND ri.ritgl >= ? AND ri.ritgl <= ?
              GROUP BY d.\`${itemFk}\``,
             [dateFrom, dateTo]
@@ -773,7 +773,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(COALESCE(d.\`${qtyCol}\`, 0)), 0) AS qty
              FROM m5_do_detail d
              INNER JOIN m5_do do_h ON do_h.doid = d.\`${fk}\`
-             WHERE COALESCE(do_h.dostatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(do_h.dostatus, 0) IN (2, 3, 4, 7)
                AND do_h.\`${dateCol}\` >= ? AND do_h.\`${dateCol}\` <= ?
              GROUP BY DATE_FORMAT(do_h.\`${dateCol}\`, '%Y-%m')`,
             [dateFrom, dateTo]
@@ -790,7 +790,7 @@ export async function queryErpInventoryBiData(options: {
               MAX(do_h.\`${dateCol}\`) AS lastDate
              FROM m5_do_detail d
              INNER JOIN m5_do do_h ON do_h.doid = d.\`${fk}\`
-             WHERE COALESCE(do_h.dostatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(do_h.dostatus, 0) IN (2, 3, 4, 7)
                AND do_h.\`${dateCol}\` >= ? AND do_h.\`${dateCol}\` <= ?
              GROUP BY d.\`${itemFk}\``,
             [dateFrom, dateTo]
@@ -830,7 +830,7 @@ export async function queryErpInventoryBiData(options: {
               COALESCE(SUM(${valExpr}), 0) AS val
              FROM m5_si_detail d
              INNER JOIN m5_si si ON si.siid = d.\`${fk}\`
-             WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
                AND si.sitgl >= ? AND si.sitgl <= ?
              GROUP BY DATE_FORMAT(si.sitgl, '%Y-%m')`,
             [dateFrom, dateTo]
@@ -851,7 +851,7 @@ export async function queryErpInventoryBiData(options: {
                 MAX(si.sitgl) AS lastDate
                FROM m5_si_detail d
                INNER JOIN m5_si si ON si.siid = d.\`${fk}\`
-               WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+               WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
                  AND si.sitgl >= ? AND si.sitgl <= ?
                GROUP BY d.\`${itemFk}\``,
               [dateFrom, dateTo]

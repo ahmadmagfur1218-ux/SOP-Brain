@@ -209,7 +209,7 @@ export async function queryErpSalesBiData(params?: {
   const dateFrom = clampActiveDateFrom(params?.dateFrom);
   const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(params?.dateTo || '') ? params!.dateTo! : '';
 
-  const cacheKey = `${dateFrom}|${dateTo}`;
+  const cacheKey = `sales_bi_v3_${dateFrom}|${dateTo}`;
   if (!params?.bypassCache) {
     const cached = salesBiQueryCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
@@ -292,7 +292,7 @@ export async function queryErpSalesBiData(params?: {
             `SELECT MIN(sitgl) AS mnAll, MAX(sitgl) AS mxAll,
                     MIN(CASE WHEN sitgl >= ? THEN sitgl END) AS mnAct,
                     MAX(CASE WHEN sitgl >= ? THEN sitgl END) AS mxAct
-             FROM m5_si WHERE COALESCE(sistatus, 0) NOT IN (6, 12) AND sitgl IS NOT NULL`,
+             FROM m5_si WHERE COALESCE(sistatus, 0) IN (2, 3, 4, 7) AND sitgl IS NOT NULL`,
             [ACTIVE_ERP_CUTOFF_DATE, ACTIVE_ERP_CUTOFF_DATE]
           )
           .then(([r]) => r)
@@ -306,7 +306,7 @@ export async function queryErpSalesBiData(params?: {
             `SELECT MIN(sotgl) AS mnAll, MAX(sotgl) AS mxAll,
                     MIN(CASE WHEN sotgl >= ? THEN sotgl END) AS mnAct,
                     MAX(CASE WHEN sotgl >= ? THEN sotgl END) AS mxAct
-             FROM m5_so WHERE COALESCE(sostatus, 0) NOT IN (6, 12) AND sotgl IS NOT NULL`,
+             FROM m5_so WHERE COALESCE(sostatus, 0) IN (2, 3, 4, 7) AND sotgl IS NOT NULL`,
             [ACTIVE_ERP_CUTOFF_DATE, ACTIVE_ERP_CUTOFF_DATE]
           )
           .then(([r]) => r)
@@ -352,7 +352,7 @@ export async function queryErpSalesBiData(params?: {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym, si.sicustomer AS cid
          FROM m5_si si
-         WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
            AND si.sitgl >= ? ${siDateToSql}
            AND si.sicustomer IS NOT NULL AND si.sicustomer > 0
          GROUP BY ym, si.sicustomer`,
@@ -372,7 +372,7 @@ export async function queryErpSalesBiData(params?: {
       const [rows] = await conn.query<RowDataPacket[]>(
         `SELECT DATE_FORMAT(so.sotgl, '%Y-%m') AS ym, so.socustomer AS cid
          FROM m5_so so
-         WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
            AND so.sotgl >= ? ${soDateToSql}
            AND so.socustomer IS NOT NULL AND so.socustomer > 0
          GROUP BY ym, so.socustomer`,
@@ -479,7 +479,7 @@ export async function queryErpSalesBiData(params?: {
            COALESCE(SUM(si.sitotaltransaksi), 0) AS headerSales
          FROM m5_si si
          ${contactJoin}
-         WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
            AND si.sitgl >= ? ${siDateToSql}
            AND si.sicustomer IS NOT NULL AND si.sicustomer > 0
          GROUP BY si.sicustomer, customerCode, customerName`,
@@ -511,7 +511,7 @@ export async function queryErpSalesBiData(params?: {
                COALESCE(SUM(${hppExpr}), 0) AS detailHpp
              FROM m5_si_detail d
              INNER JOIN m5_si si ON si.siid = d.\`${siDetSiFk}\`
-             WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
                AND si.sitgl >= ? ${siDateToSql}
                AND si.sicustomer IS NOT NULL AND si.sicustomer > 0
              GROUP BY si.sicustomer`,
@@ -582,7 +582,7 @@ export async function queryErpSalesBiData(params?: {
              FROM m5_si_detail d
              INNER JOIN m5_si si ON si.siid = d.\`${siDetSiFk}\`
              LEFT JOIN m1_item i ON i.bid = d.\`${siDetItemFk}\`
-             WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
                AND si.sitgl >= ? ${siDateToSql}
                AND si.sicustomer IS NOT NULL AND si.sicustomer > 0
              GROUP BY si.sicustomer`,
@@ -642,7 +642,7 @@ export async function queryErpSalesBiData(params?: {
            COALESCE(SUM(CASE WHEN COALESCE(so.sostatus, 0) = 4 THEN COALESCE(so.sototaltransaksi, 0) ELSE 0 END), 0) AS soCompleteValue,
            COALESCE(SUM(CASE WHEN COALESCE(so.sostatus, 0) IN (4, 7) ${closeCond} THEN COALESCE(so.sototaltransaksi, 0) ELSE 0 END), 0) AS soCompleteOrCloseValue
          FROM m5_so so
-         WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
            AND so.sotgl >= ? ${soDateToSql}
          GROUP BY ym`,
         [prevMonthDateFrom, ...soDateToBind]
@@ -735,10 +735,10 @@ export async function queryErpSalesBiData(params?: {
                     COALESCE(SUM(${doLineValExpr}), 0) AS doLineVal
              FROM m5_do_detail dd
              INNER JOIN m5_do d ON d.doid = dd.\`${doDetDoFk}\`
-             WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7)
              GROUP BY dd.\`${doDetSoFk}\`
            ) dq ON dq.soid = so.soid
-           WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+           WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
              AND so.sotgl >= ? ${soDateToSql}`,
           [dateFrom, ...soDateToBind]
         );
@@ -799,10 +799,10 @@ export async function queryErpSalesBiData(params?: {
                     COALESCE(SUM(${siLineValExpr}), 0) AS siLineVal
              FROM m5_si_detail sd2
              INNER JOIN m5_si si ON si.siid = sd2.\`${siDetSiFk}\`
-             WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
              GROUP BY sd2.\`${siDetSoFk}\`
            ) iq ON iq.soid = so.soid
-           WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+           WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
              AND so.sotgl >= ? ${soDateToSql}`,
           [dateFrom, ...soDateToBind]
         );
@@ -844,7 +844,7 @@ export async function queryErpSalesBiData(params?: {
              COALESCE(SUM(${soLineValExpr}), 0) AS soVal
            FROM m5_so_detail sd
            INNER JOIN m5_so so ON so.soid = sd.\`${soDetSoFk}\`
-           WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+           WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
              AND so.sotgl >= ? ${soDateToSql}
            GROUP BY ym`,
           [dateFrom, ...soDateToBind]
@@ -901,7 +901,7 @@ export async function queryErpSalesBiData(params?: {
            FROM m5_si_detail d
            INNER JOIN m5_si si ON si.siid = d.\`${siDetSiFk}\`
            ${hasItem ? `LEFT JOIN m1_item i ON i.bid = d.\`${siDetItemFk}\`` : ''}
-           WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+           WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
              AND si.sitgl >= ? ${siDateToSql}
              AND COALESCE(d.\`${siDetPriceCol}\`, 0) > 0
              AND d.\`${siDetItemFk}\` IS NOT NULL AND d.\`${siDetItemFk}\` > 0
@@ -1011,7 +1011,7 @@ export async function queryErpSalesBiData(params?: {
           SELECT sd.\`${siDetSiFk}\` AS siid, MAX(${soTargetExpr}) AS targetDate
           FROM m5_si_detail sd
           INNER JOIN m5_so so ON so.soid = sd.\`${siDetSoFk}\`
-          WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+          WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
           GROUP BY sd.\`${siDetSiFk}\`
         ) tgt ON tgt.siid = si.siid`;
       } else if (hasSo && hasSiDet && hasDo && hasDoDet && siDetSiFk && siDetDoFk && doDetDoFk && doDetSoFk) {
@@ -1021,7 +1021,7 @@ export async function queryErpSalesBiData(params?: {
           FROM m5_si_detail sd
           INNER JOIN m5_do_detail dd ON dd.\`${doDetDoFk}\` = sd.\`${siDetDoFk}\`
           INNER JOIN m5_so so ON so.soid = dd.\`${doDetSoFk}\`
-          WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+          WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
           GROUP BY sd.\`${siDetSiFk}\`
         ) tgt ON tgt.siid = si.siid`;
       }
@@ -1039,7 +1039,7 @@ export async function queryErpSalesBiData(params?: {
            }
          FROM m5_si si
          ${siSoJoinSql}
-         WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
            AND si.sitgl >= ? ${siDateToSql}
          GROUP BY ym`,
         [dateFrom, ...siDateToBind]
@@ -1076,7 +1076,7 @@ export async function queryErpSalesBiData(params?: {
              SELECT dd.\`${doDetDoFk}\` AS doid, MAX(${soTargetExpr}) AS targetDate
              FROM m5_do_detail dd
              INNER JOIN m5_so so ON so.soid = dd.\`${doDetSoFk}\`
-             WHERE COALESCE(so.sostatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(so.sostatus, 0) IN (2, 3, 4, 7)
              GROUP BY dd.\`${doDetDoFk}\`
            ) tgt ON tgt.doid = d.doid`
         : '';
@@ -1094,7 +1094,7 @@ export async function queryErpSalesBiData(params?: {
            }
          FROM m5_do d
          ${doSoJoinSql}
-         WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7)
            AND d.dotgl >= ? ${doDateToSql}
          GROUP BY ym`,
         [dateFrom, ...doDateToBind]
@@ -1136,7 +1136,7 @@ export async function queryErpSalesBiData(params?: {
                 COUNT(*) AS cnt,
                 COALESCE(SUM(COALESCE(sr.srtotaltransaksi, 0)), 0) AS val
          FROM m5_sr sr
-         WHERE COALESCE(sr.srstatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(sr.srstatus, 0) IN (2, 3, 4, 7)
            AND sr.srtgl >= ? ${srDateToSql}
          GROUP BY ym`,
         [dateFrom, ...srDateToBind]
@@ -1154,7 +1154,7 @@ export async function queryErpSalesBiData(params?: {
         `SELECT DATE_FORMAT(si.sitgl, '%Y-%m') AS ym,
                 COALESCE(SUM(COALESCE(si.sitotaltransaksi, 0)), 0) AS val
          FROM m5_si si
-         WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
            AND si.sitgl >= ? ${siDateToSql}
          GROUP BY ym`,
         [dateFrom, ...siDateToBind]
@@ -1220,7 +1220,7 @@ export async function queryErpSalesBiData(params?: {
          FROM m5_si_detail d
          INNER JOIN m5_si si ON si.siid = d.\`${siDetSiFk}\`
          ${hasItem ? `LEFT JOIN m1_item i ON i.bid = d.\`${siDetItemFk}\`` : ''}
-         WHERE COALESCE(si.sistatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(si.sistatus, 0) IN (2, 3, 4, 7)
            AND si.sitgl >= ? ${siDateToSql}
            AND d.\`${siDetItemFk}\` IS NOT NULL AND d.\`${siDetItemFk}\` > 0
          GROUP BY ym, d.\`${siDetItemFk}\``,
@@ -1256,7 +1256,7 @@ export async function queryErpSalesBiData(params?: {
          FROM m5_sr_detail d
          INNER JOIN m5_sr sr ON sr.srid = d.\`${srDetSrFk}\`
          ${hasItem ? `LEFT JOIN m1_item i ON i.bid = d.\`${srDetItemFk}\`` : ''}
-         WHERE COALESCE(sr.srstatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(sr.srstatus, 0) IN (2, 3, 4, 7)
            AND sr.srtgl >= ? ${srDateToSql.replaceAll('d.dotgl', 'sr.srtgl')}
            AND d.\`${srDetItemFk}\` IS NOT NULL AND d.\`${srDetItemFk}\` > 0
          GROUP BY ym, d.\`${srDetItemFk}\``,
@@ -1292,7 +1292,7 @@ export async function queryErpSalesBiData(params?: {
          FROM m5_do_detail dd
          INNER JOIN m5_do d ON d.doid = dd.\`${doDetDoFk}\`
          ${hasItem ? `LEFT JOIN m1_item i ON i.bid = dd.\`${doDetItemFk}\`` : ''}
-         WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12)
+         WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7)
            AND d.dotgl >= ? ${doDateToSql}
            AND dd.\`${doDetItemFk}\` IS NOT NULL AND dd.\`${doDetItemFk}\` > 0
          GROUP BY ym, dd.\`${doDetItemFk}\``,
@@ -1324,7 +1324,7 @@ export async function queryErpSalesBiData(params?: {
                FROM m5_so_detail
                GROUP BY \`${soDetSoFk}\`, \`${soDetItemFk}\`
              ) sq ON sq.soid = dd.\`${doDetSoFk}\` AND sq.itemId = dd.\`${doDetItemFk}\`
-             WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12)
+             WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7)
                AND d.dotgl >= ? ${doDateToSql}
                AND dd.\`${doDetSoFk}\` IS NOT NULL AND dd.\`${doDetSoFk}\` > 0
                AND dd.\`${doDetItemFk}\` IS NOT NULL AND dd.\`${doDetItemFk}\` > 0
@@ -1383,7 +1383,7 @@ export async function queryErpSalesBiData(params?: {
            INNER JOIN m5_do d ON d.doid = dd.\`${doDetDoFk}\`
            ${hasSoLink ? `LEFT JOIN m5_so so ON so.soid = dd.\`${doDetSoFk}\`` : ''}
            ${hasItem ? `LEFT JOIN m1_item i ON i.bid = dd.\`${doDetItemFk}\`` : ''}
-           WHERE COALESCE(d.dostatus, 0) NOT IN (6, 12)
+           WHERE COALESCE(d.dostatus, 0) IN (2, 3, 4, 7)
              AND d.dotgl >= ? ${doDateToSql}
              AND dd.\`${doDetItemFk}\` IS NOT NULL AND dd.\`${doDetItemFk}\` > 0
            GROUP BY dd.\`${doDetItemFk}\`, bucketIdx`,

@@ -226,7 +226,7 @@ async function inspectTableColumns(
 function buildStatusExcludeClause(alias: string, statusCol: string | null): string {
   if (!statusCol) return '1=1';
   const ref = `${alias}.\`${assertSafeIdentifier(statusCol)}\``;
-  return `(${ref} IS NULL OR COALESCE(${ref}, 0) NOT IN (6, 12))`;
+  return `(COALESCE(${ref}, 0) IN (2, 3, 4, 7))`;
 }
 
 function buildActiveDateBound(dateFrom: string, dateTo: string) {
@@ -259,7 +259,7 @@ export async function queryErpPurchasingBiData(options: {
       : new Date().toISOString().slice(0, 10);
   const bypassCache = Boolean(options.bypassCache);
 
-  const cacheKey = `purchasing_bi_v2_${dateFrom}_${dateTo}`;
+  const cacheKey = `purchasing_bi_v3_${dateFrom}_${dateTo}`;
   const cached = purchasingBiCache.get(cacheKey);
   if (!bypassCache && cached && cached.expiresAt > Date.now()) {
     return cached.data;

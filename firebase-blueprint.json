@@ -586,6 +586,57 @@
         "areaNames", "facilityZones", "updatedByUid", "updatedByName",
         "createdAt", "updatedAt"
       ]
+    },
+    "InvoiceFollowup": {
+      "title": "InvoiceFollowup",
+      "description": "Collection follow-up status, promise-to-pay date, and notes for overdue ERP invoices (stored in Firestore without mutating read-only ERP MySQL).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["workspace"] },
+        "invoiceId": { "type": "integer" },
+        "docNo": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "salesmanName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Belum Ditagih", "Sudah Dihubungi", "Janji Bayar", "Sengketa", "Selesai"] },
+        "promiseDate": { "type": "string", "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "lastContactChannel": { "type": "string", "enum": ["none", "whatsapp", "email", "phone", "visit"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "scope", "invoiceId", "docNo", "customerName", "salesmanName",
+        "status", "promiseDate", "note", "lastContactChannel",
+        "updatedByUid", "updatedByName", "createdAt", "updatedAt"
+      ]
+    },
+    "SalesmanTarget": {
+      "title": "SalesmanTarget",
+      "description": "Monthly revenue and collection rate KPI targets per salesman (or company-wide) for Target vs Actual tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["workspace"] },
+        "periodMonth": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "salesmanKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "salesmanId": { "type": "integer" },
+        "salesmanName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetRevenue": { "type": "number" },
+        "targetCollectionPct": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "scope", "periodMonth", "salesmanKey", "salesmanId", "salesmanName",
+        "targetRevenue", "targetCollectionPct", "notes",
+        "updatedByUid", "updatedByName", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -668,6 +719,14 @@
     "/warehouseMapLayouts/{layoutId}": {
       "schema": { "$ref": "#/entities/WarehouseMapLayout" },
       "description": "Per-warehouse visibility toggle and floorplan layout/capacity settings bound to ERP m1_warehouse."
+    },
+    "/invoice_followups/{followupId}": {
+      "schema": { "$ref": "#/entities/InvoiceFollowup" },
+      "description": "Overdue invoice collection follow-up status, promise-to-pay dates, and notes."
+    },
+    "/salesman_targets/{targetId}": {
+      "schema": { "$ref": "#/entities/SalesmanTarget" },
+      "description": "Monthly revenue and collection targets per salesman and company-wide."
     }
   }
 }

@@ -1032,6 +1032,7 @@ export async function queryAccurateSalesData(params: {
       salesmanKpiSource: 'database',
       invoices,
       unpaidInvoices,
+      overdueInvoices: unpaidInvoices.filter((i) => i.isOverdue),
       salesOrders,
       deliveryOrders: [],
       salesReturns: [],
@@ -1056,6 +1057,7 @@ export async function queryAccurateSalesData(params: {
     ...baseResult,
     invoices: filterInv(baseResult.invoices).slice(0, limit),
     unpaidInvoices: filterInv(baseResult.unpaidInvoices).slice(0, limit),
+    overdueInvoices: filterInv(baseResult.overdueInvoices || []),
     salesOrders: (searchLower
       ? baseResult.salesOrders.filter(
           (o) =>
