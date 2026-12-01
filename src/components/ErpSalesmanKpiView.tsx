@@ -4,15 +4,37 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Calendar,
+  Check,
   ChevronRight,
+  Copy,
   Download,
   FileSpreadsheet,
   Filter,
+  Mail,
+  MessageCircle,
   MessageSquareText,
+  Save,
+  Target,
   Users,
   X,
 } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
+import {
+  buildInvoiceFollowupId,
+  buildOverdueReminderText,
+  buildSalesmanTargetKey,
+  saveInvoiceFollowup,
+  saveSalesmanTarget,
+  subscribeInvoiceFollowups,
+  subscribeSalesmanTargets,
+  type InvoiceFollowupChannel,
+  type InvoiceFollowupRecord,
+  type InvoiceFollowupStatus,
+  type SalesmanTargetRecord,
+} from '../lib/erpWorkspaceService';
+import type { UserProfile } from '../types/sop';
+import type { ErpInspectTarget } from './ErpDocDetailModal';
 import type {
   ErpSalesInvoiceRow,
   ErpSalesKpi,
@@ -30,7 +52,10 @@ interface ErpSalesmanKpiViewProps {
   fetchedAt: string;
   onFilterSalesmanInvoices: (salesmanName: string) => void;
   onAskAiQuestion: (question: string) => void;
-  onDownloadBridge: () => void;
+  // [ACCESS-CONTROL] Opsional — hanya diteruskan untuk Administrator
+  onDownloadBridge?: () => void;
+  user?: UserProfile;
+  onInspectErp?: (target: ErpInspectTarget) => void;
 }
 
 type SortKey =
@@ -100,6 +125,29 @@ type OverdueModalTarget =
   | { kind: 'salesman'; salesman: ErpSalesmanKpiRow }
   | null;
 
+const FOLLOWUP_STATUSES: InvoiceFollowupStatus[] = [
+  'Belum Ditagih',
+  'Sudah Dihubungi',
+  'Janji Bayar',
+  'Sengketa',
+  'Selesai',
+];
+
+function followupStatusTone(status: InvoiceFollowupStatus): string {
+  switch (status) {
+    case 'Selesai':
+      return 'text-emerald-700 dark:text-emerald-400';
+    case 'Janji Bayar':
+      return 'text-teal-700 dark:text-teal-400';
+    case 'Sudah Dihubungi':
+      return 'text-sky-700 dark:text-sky-400';
+    case 'Sengketa':
+      return 'text-amber-700 dark:text-amber-400';
+    default:
+      return 'text-slate-500 dark:text-slate-400';
+  }
+}
+
 export function ErpSalesmanKpiView({
   rows,
   monthlyRows,
@@ -111,6 +159,8 @@ export function ErpSalesmanKpiView({
   onFilterSalesmanInvoices,
   onAskAiQuestion,
   onDownloadBridge,
+  user,
+  onInspectErp,
 }: ErpSalesmanKpiViewProps) {
   const { tr, localeTag, formatNumber } = useI18n();
   const [sortKey, setSortKey] = useState<SortKey>('totalRevenue');
@@ -119,14 +169,196 @@ export function ErpSalesmanKpiView({
   const [selectedSalesmanKey, setSelectedSalesmanKey] = useState<string | null>(null);
   const [overdueModalTarget, setOverdueModalTarget] = useState<OverdueModalTarget>(null);
 
+  // Targets state (Firestore: salesman_targets)
+  const targetMonth = useMemo(() => {
+    const candidate = period.dateTo?.slice(0, 7) || period.dateFrom?.slice(0, 7) || '';
+    if (/^\d{4}-\d{2}$/.test(candidate)) return candidate;
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, [period.dateFrom, period.dateTo]);
+
+  const [targets, setTargets] = useState<SalesmanTargetRecord[]>([]);
+  const [targetModalOpen, setTargetModalOpen] = useState(false);
+  const [targetDrafts, setTargetDrafts] = useState<
+    Record<string, { revenue: string; collectionPct: string; salesmanId: number; salesmanName: string }>
+  >({});
+  const [savingTargets, setSavingTargets] = useState(false);
+  const [targetFeedback, setTargetFeedback] = useState<string | null>(null);
+
+  // Overdue Follow-up state (Firestore: invoice_followups)
+  const [followups, setFollowups] = useState<Record<string, InvoiceFollowupRecord>>({});
+  const [editingFollowupKey, setEditingFollowupKey] = useState<string | null>(null);
+  const [followupDraft, setFollowupDraft] = useState<{
+    status: InvoiceFollowupStatus;
+    promiseDate: string;
+    note: string;
+    lastContactChannel: InvoiceFollowupChannel;
+  }>({
+    status: 'Sudah Dihubungi',
+    promiseDate: '',
+    note: '',
+    lastContactChannel: 'whatsapp',
+  });
+  const [savingFollowup, setSavingFollowup] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const canManageTargets = user?.role === 'Super Admin' || user?.role === 'Admin Divisi';
+
   useEffect(() => {
-    if (!overdueModalTarget) return;
+    const unsub = subscribeSalesmanTargets(targetMonth, setTargets);
+    return () => unsub();
+  }, [targetMonth]);
+
+  useEffect(() => {
+    const unsub = subscribeInvoiceFollowups(setFollowups);
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!overdueModalTarget && !targetModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOverdueModalTarget(null);
+      if (e.key === 'Escape') {
+        if (targetModalOpen) setTargetModalOpen(false);
+        else setOverdueModalTarget(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [overdueModalTarget]);
+  }, [overdueModalTarget, targetModalOpen]);
+
+  const targetByKey = useMemo(() => {
+    const map: Record<string, SalesmanTargetRecord> = {};
+    for (const rec of targets) {
+      map[rec.salesmanKey] = rec;
+    }
+    return map;
+  }, [targets]);
+
+  const openTargetEditor = () => {
+    const nextDrafts: Record<
+      string,
+      { revenue: string; collectionPct: string; salesmanId: number; salesmanName: string }
+    > = {};
+    const compRec = targetByKey['company_total'];
+    nextDrafts['company_total'] = {
+      revenue: compRec?.targetRevenue ? String(Math.round(compRec.targetRevenue)) : '',
+      collectionPct: String(compRec?.targetCollectionPct ?? 85),
+      salesmanId: 0,
+      salesmanName: 'Target Perusahaan (Total Tim)',
+    };
+    for (const r of rows) {
+      if (r.isUnassigned) continue;
+      const key = buildSalesmanTargetKey(r.salesmanId, r.salesmanName);
+      const existing = targetByKey[key];
+      nextDrafts[key] = {
+        revenue: existing?.targetRevenue ? String(Math.round(existing.targetRevenue)) : '',
+        collectionPct: String(existing?.targetCollectionPct ?? 85),
+        salesmanId: r.salesmanId,
+        salesmanName: r.salesmanName,
+      };
+    }
+    setTargetDrafts(nextDrafts);
+    setTargetFeedback(null);
+    setTargetModalOpen(true);
+  };
+
+  const handleSaveTargets = async () => {
+    if (!user) return;
+    setSavingTargets(true);
+    setTargetFeedback(null);
+    try {
+      const entries = Object.entries(targetDrafts);
+      await Promise.all(
+        entries.map(([key, draft]) => {
+          const revNum = Number(String(draft.revenue || '0').replace(/[^0-9.]/g, '')) || 0;
+          const colNum = Math.min(
+            100,
+            Math.max(0, Number(String(draft.collectionPct || '85').replace(/[^0-9.]/g, '')) || 85)
+          );
+          if (revNum <= 0 && !targetByKey[key]) return Promise.resolve();
+          return saveSalesmanTarget(user, {
+            periodMonth: targetMonth,
+            salesmanKey: key,
+            salesmanId: draft.salesmanId,
+            salesmanName: draft.salesmanName,
+            targetRevenue: revNum,
+            targetCollectionPct: colNum,
+          });
+        })
+      );
+      setTargetFeedback(tr('Target berhasil disimpan.', 'Targets saved.', '目標を保存しました。'));
+      setTimeout(() => {
+        setTargetModalOpen(false);
+        setTargetFeedback(null);
+      }, 650);
+    } catch (err) {
+      setTargetFeedback(err instanceof Error ? err.message : 'Gagal menyimpan target.');
+    } finally {
+      setSavingTargets(false);
+    }
+  };
+
+  const openFollowupEditor = (inv: ErpSalesInvoiceRow) => {
+    const fId = buildInvoiceFollowupId(inv.id, inv.docNo);
+    if (editingFollowupKey === fId) {
+      setEditingFollowupKey(null);
+      return;
+    }
+    const existing = followups[fId];
+    setFollowupDraft({
+      status: existing?.status || 'Sudah Dihubungi',
+      promiseDate: existing?.promiseDate || '',
+      note: existing?.note || '',
+      lastContactChannel: existing?.lastContactChannel || 'whatsapp',
+    });
+    setEditingFollowupKey(fId);
+  };
+
+  const handleSaveFollowup = async (inv: ErpSalesInvoiceRow) => {
+    if (!user) return;
+    setSavingFollowup(true);
+    try {
+      await saveInvoiceFollowup(user, {
+        invoiceId: inv.id,
+        docNo: inv.docNo,
+        customerName: inv.customerName,
+        salesmanName: isUnassignedSalesmanLabel(inv.salesmanName) ? 'Tanpa Salesman' : inv.salesmanName,
+        status: followupDraft.status,
+        promiseDate: followupDraft.promiseDate,
+        note: followupDraft.note,
+        lastContactChannel: followupDraft.lastContactChannel,
+      });
+      setEditingFollowupKey(null);
+    } finally {
+      setSavingFollowup(false);
+    }
+  };
+
+  const handleCopyReminder = async (
+    inv: ErpSalesInvoiceRow,
+    channel: 'whatsapp' | 'email'
+  ) => {
+    const text = buildOverdueReminderText({
+      channel,
+      customerName: inv.customerName,
+      docNo: inv.docNo,
+      invoiceDate: inv.date,
+      dueDate: inv.dueDate,
+      daysOverdue: calcDaysOverdue(inv.dueDate),
+      balanceAmount: inv.balance,
+      senderName: user?.displayName,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      const token = `${inv.id}-${inv.docNo}-${channel}`;
+      setCopiedKey(token);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === token ? null : prev));
+      }, 1800);
+    } catch {
+      // Fallback ignored silently if clipboard API blocked
+    }
+  };
 
   const hasSoData = useMemo(() => rows.some((r) => typeof r.soCount === 'number'), [rows]);
   const hasReturnData = useMemo(() => rows.some((r) => typeof r.returnCount === 'number'), [rows]);
@@ -180,6 +412,30 @@ export function ErpSalesmanKpiView({
       .filter((r) => !r.isUnassigned && r.totalRevenue > 0)
       .sort((a, b) => b.totalRevenue - a.totalRevenue)[0] || null;
 
+    const unassignedRow = rows.find((r) => r.isUnassigned) || null;
+    const companyTargetRecord = targetByKey['company_total'];
+    const individualTargetSum = targets
+      .filter((t) => t.salesmanKey !== 'company_total')
+      .reduce((s, t) => s + (t.targetRevenue || 0), 0);
+    const teamTargetRevenue =
+      (companyTargetRecord?.targetRevenue || 0) > 0
+        ? companyTargetRecord.targetRevenue
+        : individualTargetSum;
+    const targetAchievementPct =
+      teamTargetRevenue > 0 ? (totalRevenue / teamTargetRevenue) * 100 : null;
+
+    // Month-end run-rate projection when viewing current month
+    const now = new Date();
+    const curMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const elapsedDays = Math.max(1, now.getDate());
+    const isSingleCurrentMonth =
+      period.dateFrom?.slice(0, 7) === curMonth &&
+      (!period.dateTo || period.dateTo.slice(0, 7) === curMonth);
+    const projectedMonthEnd = isSingleCurrentMonth
+      ? (totalRevenue / elapsedDays) * daysInMonth
+      : null;
+
     return {
       activeCount: activeNamed.length,
       totalCount: rows.length,
@@ -198,8 +454,12 @@ export function ErpSalesmanKpiView({
       avgRevenuePerSalesman,
       avgInvoiceValue,
       topPerformer,
+      unassignedRow,
+      teamTargetRevenue,
+      targetAchievementPct,
+      projectedMonthEnd,
     };
-  }, [rows]);
+  }, [rows, targetByKey, targets, period.dateFrom, period.dateTo]);
 
   const selectedSalesman = useMemo(() => {
     if (!selectedSalesmanKey) return null;
@@ -486,14 +746,16 @@ export function ErpSalesmanKpiView({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onDownloadBridge}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{tr('Unduh Bridge Terbaru', 'Download Latest Bridge', '最新ブリッジを入手')}</span>
-          </button>
+          {onDownloadBridge && (
+            <button
+              type="button"
+              onClick={onDownloadBridge}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{tr('Unduh Bridge Terbaru', 'Download Latest Bridge', '最新ブリッジを入手')}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -527,14 +789,40 @@ export function ErpSalesmanKpiView({
         </div>
 
         <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {tr('Total Omzet Tim', 'Team Total Revenue', 'チーム売上合計')}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {tr('Total Omzet Tim', 'Team Total Revenue', 'チーム売上合計')}
+            </p>
+            {summary.targetAchievementPct !== null && (
+              <span
+                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                  summary.targetAchievementPct >= 100
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : summary.targetAchievementPct >= 75
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {fmtPct(summary.targetAchievementPct)} {tr('target', 'of target', '達成')}
+              </span>
+            )}
+          </div>
           <p className="mt-1 font-mono tabular-nums text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 truncate">
             {fmtIdr(summary.totalRevenue)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-            {tr('Rata-rata/sales', 'Avg/rep', '担当平均')}: {fmtCompactIdr(summary.avgRevenuePerSalesman)}
+            {summary.teamTargetRevenue > 0 ? (
+              <>
+                {tr('Target', 'Target', '目標')} {targetMonth}: {fmtCompactIdr(summary.teamTargetRevenue)}
+                {summary.projectedMonthEnd !== null && (
+                  <span> · {tr('Proyeksi', 'Proj', '予測')} {fmtCompactIdr(summary.projectedMonthEnd)}</span>
+                )}
+              </>
+            ) : (
+              <>
+                {tr('Rata-rata/sales', 'Avg/rep', '担当平均')}: {fmtCompactIdr(summary.avgRevenuePerSalesman)}
+              </>
+            )}
           </p>
         </div>
 
@@ -661,6 +949,17 @@ export function ErpSalesmanKpiView({
                 {hideUnassignedInChart
                   ? tr('Tampilkan Tanpa Salesman', 'Show Unassigned', '担当未設定を表示')
                   : tr('Sembunyikan Tanpa Salesman', 'Hide Unassigned', '担当未設定を非表示')}
+              </button>
+            )}
+
+            {canManageTargets && (
+              <button
+                type="button"
+                onClick={openTargetEditor}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 hover:border-[var(--accent)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Target className="w-3.5 h-3.5 text-[var(--accent-text)] dark:text-[var(--accent)]" />
+                <span>{tr(`Atur Target (${targetMonth})`, `Set Targets (${targetMonth})`, `目標設定 (${targetMonth})`)}</span>
               </button>
             )}
 
@@ -922,6 +1221,55 @@ export function ErpSalesmanKpiView({
         </div>
       )}
 
+      {/* Data Hygiene Notice when unassigned invoices exist */}
+      {summary.unassignedRow &&
+        (summary.unassignedRow.invoiceCount > 0 || summary.unassignedRow.totalRevenue > 0) && (
+          <div className="bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="leading-relaxed">
+                <strong>{tr('Kualitas Data ERP:', 'ERP Data Hygiene:', 'データ品質:')}</strong>{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {formatNumber(summary.unassignedRow.invoiceCount)}
+                </span>{' '}
+                {tr('faktur senilai', 'invoices totaling', '件（合計')}{' '}
+                <span className="font-mono tabular-nums font-semibold">
+                  {fmtCompactIdr(summary.unassignedRow.totalRevenue)}
+                </span>{' '}
+                {tr(
+                  'belum diisi Salesman di ERP (masuk kategori Tanpa Salesman).',
+                  'have no Salesperson assigned in ERP.',
+                  '）に営業担当が未設定です。'
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {summary.unassignedRow.overdueInvoiceCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOverdueModalTarget({ kind: 'salesman', salesman: summary.unassignedRow! })
+                  }
+                  className="text-xs font-semibold text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
+                >
+                  {tr(
+                    `Cek ${formatNumber(summary.unassignedRow.overdueInvoiceCount)} Overdue`,
+                    `Inspect ${formatNumber(summary.unassignedRow.overdueInvoiceCount)} Overdue`,
+                    `期限超過${formatNumber(summary.unassignedRow.overdueInvoiceCount)}件を確認`
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedSalesmanKey(rowKey(summary.unassignedRow!))}
+                className="text-xs font-semibold text-amber-900 dark:text-amber-300 hover:underline cursor-pointer"
+              >
+                {tr('Lihat Tren', 'View Trend', '推移を見る')}
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Full Reconciled Salesman KPI Table */}
       <div className="bg-[var(--surface)] dark:bg-slate-900/70 border border-[var(--border)] dark:border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border)] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -1097,6 +1445,25 @@ export function ErpSalesmanKpiView({
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
                         {fmtPct(r.revenueSharePct)}
+                        {(() => {
+                          if (r.isUnassigned) return null;
+                          const tRec = targetByKey[buildSalesmanTargetKey(r.salesmanId, r.salesmanName)];
+                          if (!tRec || tRec.targetRevenue <= 0) return null;
+                          const pct = (r.totalRevenue / tRec.targetRevenue) * 100;
+                          return (
+                            <span
+                              className={`ml-1.5 font-semibold ${
+                                pct >= 100
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : pct >= 75
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              · {fmtPct(pct)} {tr('tgt', 'tgt', '目標比')}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </td>
                     <td className="px-3.5 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
@@ -1336,14 +1703,16 @@ export function ErpSalesmanKpiView({
                     `${formatNumber(modalOverdueData.expectedCount)}件中${formatNumber(modalOverdueData.invoices.length)}件を表示しています。全件表示にはローカルERPブリッジを更新してください。`
                   )}
                 </span>
-                <button
-                  type="button"
-                  onClick={onDownloadBridge}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md cursor-pointer"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{tr('Unduh Bridge', 'Download Bridge', 'ブリッジ入手')}</span>
-                </button>
+                {onDownloadBridge && (
+                  <button
+                    type="button"
+                    onClick={onDownloadBridge}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-md cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{tr('Unduh Bridge', 'Download Bridge', 'ブリッジ入手')}</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1361,109 +1730,440 @@ export function ErpSalesmanKpiView({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 z-10">
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-950 border-b border-[var(--border)] dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="px-3.5 py-2.5 font-semibold w-10">#</th>
-                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                      <th className="px-3 py-2.5 font-semibold w-9">#</th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
                         {tr('No. Transaksi', 'Transaction No.', '取引番号')}
                       </th>
-                      <th className="px-3.5 py-2.5 font-semibold">
+                      <th className="px-3 py-2.5 font-semibold">
                         {tr('Customer', 'Customer', '顧客')}
                       </th>
-                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
-                        {tr('Tanggal', 'Date', '日付')}
-                      </th>
-                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
                         {tr('Jatuh Tempo', 'Due Date', '支払期日')}
                       </th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
-                        {tr('Total Faktur', 'Invoice Total', '請求合計')}
-                      </th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
-                        {tr('Terbayar', 'Paid', '入金済')}
-                      </th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
                         {tr('Nominal Overdue', 'Overdue Amount', '超過金額')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                        {tr('Status Tindak Lanjut', 'Follow-Up Status', '回収状況')}
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        {tr('Aksi Penagihan', 'Collection Actions', '対応')}
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {modalOverdueData.invoices.map((inv, idx) => {
                       const daysLate = calcDaysOverdue(inv.dueDate);
+                      const fId = buildInvoiceFollowupId(inv.id, inv.docNo);
+                      const fRec = followups[fId];
+                      const currentStatus: InvoiceFollowupStatus = fRec?.status || 'Belum Ditagih';
+                      const isEditing = editingFollowupKey === fId;
+                      const waCopied = copiedKey === `${inv.id}-${inv.docNo}-whatsapp`;
+                      const emailCopied = copiedKey === `${inv.id}-${inv.docNo}-email`;
+
                       return (
-                        <tr
-                          key={`${inv.id}-${inv.docNo}-${idx}`}
-                          className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
-                        >
-                          <td className="px-3.5 py-2.5 font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                            {idx + 1}
-                          </td>
-                          <td className="px-3.5 py-2.5 whitespace-nowrap">
-                            <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                              {inv.docNo}
-                            </div>
-                            {inv.isCarryOver && (
-                              <div className="text-[10px] text-amber-700 dark:text-amber-400">
-                                Carry-over
+                        <React.Fragment key={`${inv.id}-${inv.docNo}-${idx}`}>
+                          <tr className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
+                            <td className="px-3 py-2.5 font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({
+                                      mode: 'doc',
+                                      docType: 'si',
+                                      id: inv.id,
+                                      docNo: inv.docNo,
+                                    })
+                                  }
+                                  className="font-mono font-semibold text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer text-left"
+                                >
+                                  {inv.docNo}
+                                </button>
+                              ) : (
+                                <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                  {inv.docNo}
+                                </div>
+                              )}
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                {inv.date || '-'}
+                                {inv.isCarryOver && (
+                                  <span className="ml-1.5 text-amber-700 dark:text-amber-400">
+                                    · Carry-over
+                                  </span>
+                                )}
                               </div>
-                            )}
-                          </td>
-                          <td className="px-3.5 py-2.5">
-                            <div className="font-medium text-slate-800 dark:text-slate-200">
-                              {inv.customerName}
-                            </div>
-                            {modalOverdueData.isAll && (
+                            </td>
+                            <td className="px-3 py-2.5 max-w-[200px]">
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({
+                                      mode: 'contact',
+                                      contactType: 'customer',
+                                      name: inv.customerName,
+                                    })
+                                  }
+                                  className="font-medium text-slate-800 dark:text-slate-200 hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline cursor-pointer text-left truncate block max-w-full"
+                                >
+                                  {inv.customerName}
+                                </button>
+                              ) : (
+                                <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {inv.customerName}
+                                </div>
+                              )}
+                              {modalOverdueData.isAll && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {isUnassignedSalesmanLabel(inv.salesmanName)
+                                    ? tr('Tanpa Salesman', 'Unassigned', '担当未設定')
+                                    : inv.salesmanName}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                              <div className="text-slate-800 dark:text-slate-200">
+                                {inv.dueDate || '-'}
+                              </div>
+                              {daysLate > 0 && (
+                                <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                  +{formatNumber(daysLate)} {tr('hari', 'days', '日')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-rose-700 dark:text-rose-400">
+                                {fmtIdr(inv.balance)}
+                              </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {isUnassignedSalesmanLabel(inv.salesmanName)
-                                  ? tr('Tanpa Salesman', 'Unassigned', '担当未設定')
-                                  : inv.salesmanName}
+                                {tr('dari', 'of', '/')} {fmtCompactIdr(inv.total)}
                               </div>
-                            )}
-                          </td>
-                          <td className="px-3.5 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            {inv.date || '-'}
-                          </td>
-                          <td className="px-3.5 py-2.5 font-mono tabular-nums whitespace-nowrap">
-                            <div className="text-slate-800 dark:text-slate-200">
-                              {inv.dueDate || '-'}
-                            </div>
-                            {daysLate > 0 && (
-                              <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                                +{formatNumber(daysLate)} {tr('hari', 'days', '日')}
+                            </td>
+                            <td className="px-3 py-2.5 max-w-[180px]">
+                              <div className={`font-semibold ${followupStatusTone(currentStatus)}`}>
+                                {currentStatus}
                               </div>
-                            )}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {fmtIdr(inv.total)}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                            {fmtIdr(inv.paid)}
-                          </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
-                            {fmtIdr(inv.balance)}
-                          </td>
-                        </tr>
+                              {fRec?.promiseDate && (
+                                <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                  <Calendar className="w-3 h-3 shrink-0" />
+                                  <span>{fRec.promiseDate}</span>
+                                </div>
+                              )}
+                              {fRec?.note && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                  {fRec.note}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyReminder(inv, 'whatsapp')}
+                                  title={tr(
+                                    'Salin pesan pengingat WhatsApp',
+                                    'Copy WhatsApp reminder message',
+                                    'WhatsAppリマインダーをコピー'
+                                  )}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-[var(--border)] dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  {waCopied ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <MessageCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  )}
+                                  <span>{waCopied ? tr('Tersalin', 'Copied', '済') : 'WA'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyReminder(inv, 'email')}
+                                  title={tr(
+                                    'Salin template email penagihan',
+                                    'Copy collection email template',
+                                    'メールテンプレートをコピー'
+                                  )}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-[var(--border)] dark:border-slate-700 hover:border-[var(--accent)] text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  {emailCopied ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                                  )}
+                                  <span>{emailCopied ? tr('Tersalin', 'Copied', '済') : 'Email'}</span>
+                                </button>
+                                {user && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openFollowupEditor(inv)}
+                                    className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                                      isEditing
+                                        ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                                        : 'bg-[var(--surface-2)] dark:bg-slate-800 text-[var(--text)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)]'
+                                    }`}
+                                  >
+                                    {isEditing
+                                      ? tr('Tutup', 'Close', '閉じる')
+                                      : tr('Catat', 'Log', '記録')}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          {isEditing && user && (
+                            <tr className="bg-[var(--surface-2)]/75 dark:bg-slate-950/60">
+                              <td colSpan={7} className="px-4 py-3">
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                                      {tr('Status Penagihan', 'Follow-Up Status', 'ステータス')}
+                                    </label>
+                                    <select
+                                      value={followupDraft.status}
+                                      onChange={(e) =>
+                                        setFollowupDraft((p) => ({
+                                          ...p,
+                                          status: e.target.value as InvoiceFollowupStatus,
+                                        }))
+                                      }
+                                      className="w-full h-8 px-2 text-xs rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                                    >
+                                      {FOLLOWUP_STATUSES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {st}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                                      {tr('Janji Bayar', 'Promise Date', '支払予定日')}
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={followupDraft.promiseDate}
+                                      onChange={(e) =>
+                                        setFollowupDraft((p) => ({
+                                          ...p,
+                                          promiseDate: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full h-8 px-2 text-xs rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                                      {tr('Saluran', 'Channel', '連絡手段')}
+                                    </label>
+                                    <select
+                                      value={followupDraft.lastContactChannel}
+                                      onChange={(e) =>
+                                        setFollowupDraft((p) => ({
+                                          ...p,
+                                          lastContactChannel: e.target.value as InvoiceFollowupChannel,
+                                        }))
+                                      }
+                                      className="w-full h-8 px-2 text-xs rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                                    >
+                                      <option value="whatsapp">WhatsApp</option>
+                                      <option value="email">Email</option>
+                                      <option value="phone">{tr('Telepon', 'Phone', '電話')}</option>
+                                      <option value="visit">{tr('Kunjungan', 'Visit', '訪問')}</option>
+                                      <option value="none">-</option>
+                                    </select>
+                                  </div>
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                                      {tr('Catatan Konfirmasi', 'Follow-Up Note', 'メモ')}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={followupDraft.note}
+                                      onChange={(e) =>
+                                        setFollowupDraft((p) => ({ ...p, note: e.target.value }))
+                                      }
+                                      placeholder={tr(
+                                        'Mis: Finance janji transfer Jumat',
+                                        'e.g. Finance promised transfer Friday',
+                                        '例: 金曜日に振込予定'
+                                      )}
+                                      className="w-full h-8 px-2.5 text-xs rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2 flex justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={savingFollowup}
+                                      onClick={() => void handleSaveFollowup(inv)}
+                                      className="inline-flex items-center gap-1 h-8 px-3 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 rounded-md cursor-pointer"
+                                    >
+                                      <Save className="w-3.5 h-3.5" />
+                                      <span>{tr('Simpan', 'Save', '保存')}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
                   <tfoot className="sticky bottom-0">
                     <tr className="bg-[var(--surface-2)] dark:bg-slate-950 border-t-2 border-[var(--border)] dark:border-slate-700 font-semibold text-slate-900 dark:text-slate-100">
-                      <td className="px-3.5 py-3" colSpan={5}>
+                      <td className="px-3 py-3" colSpan={4}>
                         {tr('TOTAL OVERDUE', 'TOTAL OVERDUE', '期限超過合計')} (
                         {formatNumber(modalOverdueData.invoices.length)}{' '}
                         {tr('transaksi', 'transactions', '件')})
                       </td>
-                      <td className="px-3.5 py-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        {fmtIdr(modalOverdueData.totalInvoiceAmount)}
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                        {fmtIdr(modalOverdueData.totalPaidAmount)}
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                      <td className="px-3 py-3 text-right font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400 whitespace-nowrap">
                         {fmtIdr(modalOverdueData.totalOverdueBalance)}
                       </td>
+                      <td className="px-3 py-3" colSpan={2} />
                     </tr>
                   </tfoot>
                 </table>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Salesman Target Management Modal (Super Admin / Admin Divisi) */}
+      {targetModalOpen && canManageTargets && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setTargetModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[var(--border)] dark:border-slate-800 flex items-center justify-between gap-3 bg-[var(--surface-2)]/70 dark:bg-slate-950/60">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Target className="w-4 h-4 text-[var(--accent-text)]" />
+                  <span>
+                    {tr(
+                      `Atur Target Salesman — Periode ${targetMonth}`,
+                      `Set Salesperson Targets — ${targetMonth}`,
+                      `営業目標設定 — ${targetMonth}`
+                    )}
+                  </span>
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {tr(
+                    'Target tersimpan di workspace dan langsung dibandingkan dengan realisasi ERP.',
+                    'Targets are saved to your workspace and tracked live against ERP actuals.',
+                    '目標はワークスペースに保存され、ERP実績とリアルタイム比較されます。'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTargetModalOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 space-y-3">
+              {Object.entries(targetDrafts).map(([key, draft]) => (
+                <div
+                  key={key}
+                  className={`grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 rounded-lg border ${
+                    key === 'company_total'
+                      ? 'bg-[var(--accent-soft)]/50 border-[var(--accent)]/40'
+                      : 'bg-[var(--surface-2)]/40 dark:bg-slate-950/40 border-[var(--border)] dark:border-slate-800'
+                  }`}
+                >
+                  <div className="sm:col-span-5 min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {draft.salesmanName}
+                    </p>
+                    {key === 'company_total' && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {tr(
+                          'Kosongkan untuk menjumlahkan target tiap salesman otomatis',
+                          'Leave blank to auto-sum individual targets',
+                          '空欄時は各担当目標の合計を使用'
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                      {tr('Target Omzet (IDR)', 'Revenue Target (IDR)', '売上目標 (IDR)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000000}
+                      value={draft.revenue}
+                      onChange={(e) =>
+                        setTargetDrafts((prev) => ({
+                          ...prev,
+                          [key]: { ...prev[key], revenue: e.target.value },
+                        }))
+                      }
+                      placeholder="0"
+                      className="w-full h-8 px-2.5 text-xs font-mono rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                      {tr('Target Collection %', 'Collection %', '回収率目標 %')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={draft.collectionPct}
+                      onChange={(e) =>
+                        setTargetDrafts((prev) => ({
+                          ...prev,
+                          [key]: { ...prev[key], collectionPct: e.target.value },
+                        }))
+                      }
+                      className="w-full h-8 px-2.5 text-xs font-mono rounded-md border border-[var(--border-strong)] dark:border-slate-700 bg-[var(--surface)] dark:bg-slate-900 text-[var(--text)]"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3 border-t border-[var(--border)] dark:border-slate-800 flex items-center justify-between gap-3 bg-[var(--surface-2)]/50 dark:bg-slate-950/60">
+              <div className="text-xs font-medium text-[var(--accent-text)]">
+                {targetFeedback || ''}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTargetModalOpen(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
+                >
+                  {tr('Batal', 'Cancel', 'キャンセル')}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingTargets}
+                  onClick={() => void handleSaveTargets()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {savingTargets
+                      ? tr('Menyimpan...', 'Saving...', '保存中...')
+                      : tr('Simpan Target', 'Save Targets', '目標を保存')}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

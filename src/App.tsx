@@ -21,6 +21,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PieChart,
+  Search,
   Shield,
   ShoppingCart,
   TrendingUp,
@@ -34,9 +35,11 @@ import { AiStudioView } from './components/AiStudioView';
 import { AssetMaintenanceView } from './components/AssetMaintenanceView';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatQaView } from './components/ChatQaView';
+import { ErpDocDetailModal, type ErpInspectTarget } from './components/ErpDocDetailModal';
 import { ErpStockView, type ErpModuleTab } from './components/ErpStockView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExecutiveDashboardView } from './components/ExecutiveDashboardView';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { LoginView } from './components/LoginView';
 import { MeetingView } from './components/MeetingView';
 import {
@@ -76,6 +79,7 @@ import {
   fetchAccessibleMaintenanceSchedules,
   seedSampleAssetsAndMaintenance,
 } from './lib/assetService';
+import { LOCAL_BRIDGE_SCRIPT } from './lib/erpBridgeTemplate';
 import {
   auth,
   changeOwnPassword,
@@ -270,9 +274,34 @@ function SopBrainApp() {
   const [pendingToastVisible, setPendingToastVisible] = useState(false);
   const [pendingChatQuestion, setPendingChatQuestion] = useState<string | null>(null);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalInspectTarget, setGlobalInspectTarget] = useState<ErpInspectTarget | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dismissedReminderIds, setDismissedReminderIds] = useState<string[]>([]);
   const notifiedBrowserIdsRef = useRef<Set<string>>(new Set());
+
+  // Global Ctrl+K / Cmd+K search shortcut
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user]);
+
+  const handleDownloadErpBridge = useCallback(() => {
+    const blob = new Blob([LOCAL_BRIDGE_SCRIPT], { type: 'text/javascript;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'erp-mysql-bridge.mjs';
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
 
   const {
     summary: pendingSummary,
@@ -1338,7 +1367,11 @@ function SopBrainApp() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex">
+    <div
+      className={`${
+        activeView === 'chat' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      } bg-[var(--bg)] text-[var(--text)] flex`}
+    >
       {/* Desktop Fixed Left Sidebar — Corporate Deep Marine Teal echoing Login Page */}
       <aside
         className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-screen bg-[linear-gradient(180deg,#042F42_0%,#074659_55%,#0C6672_100%)] dark:bg-[linear-gradient(180deg,#0F141B_0%,#0D1218_100%)] text-white border-r border-[#5EEAD4]/15 dark:border-[#232D3B] transition-[width] duration-200 ease-out z-30 ${
@@ -1396,7 +1429,11 @@ function SopBrainApp() {
       </aside>
 
       {/* Right Shell: Sticky Header + Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div
+        className={`flex-1 min-w-0 flex flex-col ${
+          activeView === 'chat' ? 'min-h-0 overflow-hidden' : ''
+        }`}
+      >
         {/* Native Mobile PWA Top App Bar (< lg) */}
         <MobileTopBar
           title={activePageLabel}
@@ -1425,7 +1462,7 @@ function SopBrainApp() {
         />
 
         {/* Desktop Top Header (64px, lg+) */}
-        <header className="hidden lg:flex h-16 sticky top-0 z-20 bg-[var(--surface)] border-b border-[var(--border)] px-6 items-center justify-between gap-3">
+        <header className="hidden lg:flex h-16 shrink-0 sticky top-0 z-20 bg-[var(--surface)] border-b border-[var(--border)] px-6 items-center justify-between gap-3">
           {/* Left: Breadcrumb */}
           <div className="flex items-center gap-2.5 min-w-0">
             <nav
@@ -1450,8 +1487,26 @@ function SopBrainApp() {
             </nav>
           </div>
 
-          {/* Right: Language Pill, Theme Toggle, Notifications, User Profile */}
+          {/* Right: Global Search (Ctrl+K), Language Pill, Theme Toggle, Notifications, User Profile */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              title={tr(
+                'Pencarian global lintas SOP, Rapat, Aset, dan ERP (Ctrl+K)',
+                'Global search across SOPs, Meetings, Assets & ERP (Ctrl+K)',
+                'SOP・会議・資産・ERPを横断検索 (Ctrl+K)'
+              )}
+              className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--text-muted)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">
+                {tr('Cari cepat...', 'Quick search...', 'クイック検索...')}
+              </span>
+              <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[var(--text-subtle)]">
+                Ctrl+K
+              </kbd>
+            </button>
             <LanguageSwitcher />
             <ThemeToggleButton iconOnly />
 
@@ -1757,11 +1812,11 @@ function SopBrainApp() {
           </div>
         )}
 
-        {/* Main Content Area — clear fixed mobile bottom tab bar except full-height chat */}
+        {/* Main Content Area — clear fixed mobile bottom tab bar on all views including full-height chat */}
         <main
           className={`flex-1 min-w-0 ${
             activeView === 'chat'
-              ? ''
+              ? 'min-h-0 flex flex-col overflow-hidden pb-[calc(61px+env(safe-area-inset-bottom))] lg:pb-0'
               : 'pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-0'
           }`}
         >
@@ -1815,6 +1870,11 @@ function SopBrainApp() {
                   pendingError={pendingError}
                   onSelectPendingRule={handleSelectPendingRule}
                   onRefreshPending={() => void refreshPending(true)}
+                  idToken={idToken}
+                  onNavigateErpModule={(mod) => {
+                    setActiveErpModule(mod);
+                    setActiveView('erp-stock');
+                  }}
                   onNavigateView={(view) => setActiveView(view)}
                   onOpenSop={(sop) => {
                     setModalSop(sop);
@@ -1935,6 +1995,11 @@ function SopBrainApp() {
                 <ErpStockView
                   idToken={idToken}
                   user={user}
+                  // [ACCESS-CONTROL] Hanya username 'administrator' (role Administrator) yang boleh melihat/mengatur tombol mode Live/Demo & koneksi database
+                  isSystemAdmin={Boolean(
+                    (rbacSession?.role?.isSystemAdmin || rbacSession?.role?.code === 'ADM01') &&
+                      rbacSession?.user?.username?.trim().toLowerCase() === 'administrator'
+                  )}
                   directory={directory}
                   activeModuleExternal={activeErpModule}
                   onActiveModuleChange={setActiveErpModule}
@@ -2364,6 +2429,49 @@ function SopBrainApp() {
           </div>
         </div>
       )}
+
+      {/* Global Cross-Module Search Modal (Ctrl+K / Cmd+K) */}
+      <GlobalSearchModal
+        isOpen={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        idToken={idToken}
+        sops={sops}
+        meetings={meetings}
+        assets={assets}
+        onSelectSop={(sop) => {
+          setModalSop(sop);
+          setModalMode('read');
+          setModalHighlightSection(undefined);
+          setModalRevisionContext(null);
+          setModalOpen(true);
+        }}
+        onSelectMeeting={(meetingId) => {
+          setSelectedMeetingId(meetingId);
+          setActiveView('meetings');
+        }}
+        onSelectAssets={() => setActiveView('assets')}
+        onSelectErpStock={() => {
+          setActiveErpModule('stock');
+          setActiveView('erp-stock');
+        }}
+        onInspectErp={(target) => setGlobalInspectTarget(target)}
+      />
+
+      {/* Global ERP Document / Contact Detail Modal (opened from Global Search) */}
+      <ErpDocDetailModal
+        target={globalInspectTarget}
+        idToken={idToken}
+        onClose={() => setGlobalInspectTarget(null)}
+        // [ACCESS-CONTROL] Sembunyikan tombol unduh bridge untuk akun selain username 'administrator'
+        onDownloadBridge={
+          Boolean(
+            (rbacSession?.role?.isSystemAdmin || rbacSession?.role?.code === 'ADM01') &&
+              rbacSession?.user?.username?.trim().toLowerCase() === 'administrator'
+          )
+            ? handleDownloadErpBridge
+            : undefined
+        }
+      />
     </div>
   );
 }

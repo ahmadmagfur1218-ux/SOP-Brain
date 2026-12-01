@@ -1,6 +1,11 @@
 import mysql from 'mysql2/promise';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import type { AllowedAiDataScopes } from '../src/config/menuRegistry.ts';
+import {
+  EMBEDDED_DEMO_DB_NAME,
+  getEmbeddedDemoConnection,
+  isEmbeddedDemoModeActive,
+} from './erpEmbeddedDemoDb.ts';
 
 export interface ErpStockItem {
   code: string;
@@ -63,7 +68,8 @@ export const EXPECTED_ERP_BRIDGE_VERSION = '2026.12.01';
 export interface ErpConnectionStatus {
   configured: boolean;
   connected: boolean;
-  mode?: 'bridge' | 'direct' | 'accurate';
+  mode?: 'bridge' | 'direct' | 'accurate' | 'demo';
+  demoModeActive?: boolean;
   stockMode?: 'myerpplus' | 'custom';
   bridgeVersion?: string | null;
   expectedBridgeVersion?: string;
@@ -877,6 +883,29 @@ function parseHostAndPort(rawHost: string, rawPort: string): {
 }
 
 function getErpMysqlConfig() {
+  // [DEMO-EMBEDDED] Saat mode demo lokal aktif, gunakan database SQLite embedded tanpa menyentuh env live
+  if (isEmbeddedDemoModeActive()) {
+    return {
+      configured: true,
+      host: 'embedded-local',
+      port: 0,
+      looksLikeHttpTunnel: false,
+      database: EMBEDDED_DEMO_DB_NAME,
+      user: 'demo_readonly',
+      password: '',
+      sslEnabled: false,
+      viewName: 'vw_ai_stok_barang',
+      colOverrides: {
+        code: '',
+        name: '',
+        warehouse: '',
+        qty: '',
+        unit: '',
+        category: '',
+      },
+    };
+  }
+
   const { host, port, looksLikeHttpTunnel } = parseHostAndPort(
     process.env.ERP_MYSQL_HOST || '',
     process.env.ERP_MYSQL_PORT || ''
@@ -912,6 +941,15 @@ function getErpMysqlConfig() {
 }
 
 export function getErpBridgeConfig() {
+  // [DEMO-EMBEDDED] Bypass bridge eksternal saat mode demo lokal aktif agar seluruh modul langsung membaca DB lokal
+  if (isEmbeddedDemoModeActive()) {
+    return {
+      configured: false,
+      baseUrl: '',
+      token: '',
+    };
+  }
+
   const rawUrl = (process.env.ERP_BRIDGE_URL || '').trim().replace(/^["']+|["']+$/g, '').trim();
   const baseUrl = rawUrl.replace(/\/+$/, '');
   const token = (process.env.ERP_BRIDGE_TOKEN || '').trim().replace(/^["']+|["']+$/g, '').trim();
@@ -924,7 +962,7 @@ export function getErpBridgeConfig() {
 }
 
 export function isErpMysqlConfigured(): boolean {
-  return getErpBridgeConfig().configured || getErpMysqlConfig().configured;
+  return isEmbeddedDemoModeActive() || getErpBridgeConfig().configured || getErpMysqlConfig().configured;
 }
 
 function maskUrlHost(baseUrl: string): string {
@@ -1105,6 +1143,12 @@ function getPool(): Pool {
 export async function withReadOnlyConnection<T>(
   fn: (conn: mysql.PoolConnection) => Promise<T>
 ): Promise<T> {
+  // [DEMO-EMBEDDED] Jalankan query secara langsung pada database demo SQLite lokal tanpa server eksternal
+  if (isEmbeddedDemoModeActive()) {
+    const demoConn = getEmbeddedDemoConnection();
+    return await fn(demoConn);
+  }
+
   const pool = getPool();
   const conn = await pool.getConnection();
   try {
@@ -1277,6 +1321,69 @@ function formatMysqlError(err: unknown): string {
 }
 
 export async function testErpMysqlConnection(): Promise<ErpConnectionStatus> {
+  // [DEMO-EMBEDDED] Saat mode demo lokal aktif, verifikasi langsung terhadap database SQLite embedded
+  if (isEmbeddedDemoModeActive()) {
+    const startedAt = Date.now();
+    try {
+      return await withReadOnlyConnection(async (conn) => {
+        await conn.query('SELECT 1 AS ok');
+        const mapping = await resolveStockColumns(conn);
+        const whIntransitExclSql = mapping.warehouseCol
+          ? `LOWER(REPLACE(REPLACE(COALESCE(\`${mapping.warehouseCol}\`, ''), ' ', ''), '-', '')) NOT LIKE '%intransit%'`
+          : '';
+        const [countRows] = await conn.query<RowDataPacket[]>(
+          `SELECT COUNT(*) AS total FROM \`${mapping.viewName}\`${whIntransitExclSql ? ` WHERE ${whIntransitExclSql}` : ''}`
+        );
+        const totalRows = Number(countRows[0]?.total || 0);
+        let warehouses: string[] = [];
+        if (mapping.warehouseCol) {
+          const [whRows] = await conn.query<RowDataPacket[]>(
+            `SELECT DISTINCT \`${mapping.warehouseCol}\` AS wh FROM \`${mapping.viewName}\` WHERE \`${mapping.warehouseCol}\` IS NOT NULL AND \`${mapping.warehouseCol}\` <> '' AND ${whIntransitExclSql} ORDER BY wh ASC LIMIT 50`
+          );
+          warehouses = whRows
+            .map((r) => String(r.wh || '').trim())
+            .filter((w) => Boolean(w) && !isIntransitWarehouseName(w));
+        }
+        return {
+          configured: true,
+          connected: true,
+          mode: 'demo',
+          demoModeActive: true,
+          stockMode: 'myerpplus',
+          salesSupported: true,
+          financeSupported: true,
+          assetsSupported: true,
+          purchasingSupported: true,
+          employeesSupported: true,
+          activeCutoffDate: ACTIVE_ERP_CUTOFF_DATE,
+          viewName: mapping.viewName,
+          hostPreview: 'Database Demo Lokal (Embedded)',
+          port: 0,
+          database: EMBEDDED_DEMO_DB_NAME,
+          sslEnabled: false,
+          latencyMs: Date.now() - startedAt,
+          totalRows,
+          warehouses,
+          detectedColumns: mapping,
+        };
+      });
+    } catch (err) {
+      return {
+        configured: true,
+        connected: false,
+        mode: 'demo',
+        demoModeActive: true,
+        viewName: 'vw_ai_stok_barang',
+        hostPreview: 'Database Demo Lokal (Embedded)',
+        port: 0,
+        database: EMBEDDED_DEMO_DB_NAME,
+        sslEnabled: false,
+        latencyMs: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : 'Gagal memuat database demo lokal.',
+      };
+    }
+  }
+
   const bridgeCfg = getErpBridgeConfig();
   if (bridgeCfg.configured) {
     const startedAt = Date.now();
@@ -6379,7 +6486,7 @@ export async function buildErpStockAiContext(question: string): Promise<ErpStock
       category: matchedCategory,
       onlyLowStock,
       intransitOnly: false,
-      limit: 60,
+      limit: effectiveSearch || matchedCategory ? 45 : 30,
     });
 
     let broadenedFallback = false;
@@ -7481,12 +7588,20 @@ export async function buildErpCombinedAiContext(
     };
   }
 
+  const perModuleCharCap = contexts.length >= 3 ? 3200 : contexts.length === 2 ? 5500 : 9500;
+  const compactTexts = contexts.map((c) => {
+    if (c.summaryText.length <= perModuleCharCap) return c.summaryText;
+    const sliced = c.summaryText.slice(0, perModuleCharCap);
+    const lastNl = sliced.lastIndexOf('\n');
+    return `${lastNl > perModuleCharCap * 0.6 ? sliced.slice(0, lastNl) : sliced}\n...(sebagian baris detail diringkas demi kecepatan respons; minta modul/bulan spesifik untuk rincian lengkap)`;
+  });
+
   return {
     configured: contexts.some((c) => c.configured),
     connected: contexts.some((c) => c.connected),
     totalRows: contexts.reduce((sum, c) => sum + c.totalRows, 0),
     matchedCount: contexts.reduce((sum, c) => sum + c.matchedCount, 0),
-    summaryText: contexts.map((c) => c.summaryText).join('\n\n'),
+    summaryText: compactTexts.join('\n\n'),
     deniedDomains: uniqueDenied,
   };
 }
@@ -8431,7 +8546,7 @@ export async function queryErpDocumentDetail(params: {
       currency: currCol && hdr[currCol] ? String(hdr[currCol]).trim() : 'IDR',
       kurs,
       statusCode,
-      statusLabel: formatM0StatusLabel(statusCode),
+      statusLabel: getM0StatusLabel(statusCode),
       subtotal: rawSub,
       tax: rawTax,
       total: rawTotal,
@@ -8674,7 +8789,7 @@ export async function queryErpContactProfile(params: {
             paid,
             balance,
             isOverdue,
-            statusLabel: formatM0StatusLabel(Number(r.statusCode || 0)),
+            statusLabel: getM0StatusLabel(Number(r.statusCode || 0)),
           };
         });
       } catch {

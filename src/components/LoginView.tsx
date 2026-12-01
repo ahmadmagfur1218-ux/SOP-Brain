@@ -27,7 +27,11 @@ import { ThemeToggleButton } from '../lib/theme';
 import { BrandLogo } from './BrandLogo';
 
 const DEFAULT_SUPER_ADMIN = DEFAULT_ROLE_ACCOUNTS.find((acc) => acc.id === 'superuser');
-const REMEMBER_STORAGE_KEY = 'nara-ai-remember-identifier';
+const DEFAULT_LOGIN_ACCOUNT = {
+  username: 'admin',
+  password: DEFAULT_SUPER_ADMIN?.password ?? 'SuperUser#2026',
+};
+const REMEMBER_STORAGE_KEY = 'nara-ai-remember-identifier-v2';
 
 interface LoginViewProps {
   onSignIn: (identifier: string, password: string, rememberMe?: boolean) => Promise<void>;
@@ -51,17 +55,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } catch {
       // Abaikan bila penyimpanan browser tidak tersedia
     }
-    return DEFAULT_SUPER_ADMIN?.username ?? '';
+    return DEFAULT_LOGIN_ACCOUNT.username;
   });
 
   const [password, setPassword] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(REMEMBER_STORAGE_KEY);
-      if (saved && saved !== DEFAULT_SUPER_ADMIN?.username) return '';
+      if (saved && saved !== DEFAULT_LOGIN_ACCOUNT.username) return '';
     } catch {
       // Abaikan bila penyimpanan browser tidak tersedia
     }
-    return DEFAULT_SUPER_ADMIN?.password ?? '';
+    return DEFAULT_LOGIN_ACCOUNT.password;
   });
 
   const [rememberMe, setRememberMe] = useState<boolean>(true);
@@ -121,10 +125,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
     return errs;
   };
 
-  const handleFillSuperAdmin = () => {
-    if (!DEFAULT_SUPER_ADMIN || loading) return;
-    setIdentifier(DEFAULT_SUPER_ADMIN.username);
-    setPassword(DEFAULT_SUPER_ADMIN.password);
+  const handleFillDefaultAdmin = () => {
+    if (loading) return;
+    setIdentifier(DEFAULT_LOGIN_ACCOUNT.username);
+    setPassword(DEFAULT_LOGIN_ACCOUNT.password);
     setFieldErrors({});
   };
 
@@ -220,9 +224,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   ];
 
   const isDefaultFilled =
-    DEFAULT_SUPER_ADMIN &&
-    identifier === DEFAULT_SUPER_ADMIN.username &&
-    password === DEFAULT_SUPER_ADMIN.password;
+    identifier === DEFAULT_LOGIN_ACCOUNT.username &&
+    password === DEFAULT_LOGIN_ACCOUNT.password;
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#0A353E] dark:bg-[#020B0F] text-white flex flex-col transition-colors duration-200">
@@ -559,11 +562,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between text-[11px] text-[#546E75] dark:text-[#96B5BC]">
                     <span className="font-semibold">Akun Demo Uji Role (1-Klik):</span>
-                    {DEFAULT_SUPER_ADMIN && !isDefaultFilled && (
+                    {!isDefaultFilled && (
                       <button
                         type="button"
                         disabled={loading}
-                        onClick={handleFillSuperAdmin}
+                        onClick={handleFillDefaultAdmin}
                         className="font-semibold text-[#0D7678] dark:text-[#5EEAD4] hover:underline cursor-pointer"
                       >
                         Reset Admin
@@ -573,10 +576,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
                       {
-                        label: 'Administrator',
+                        label: 'Admin',
                         code: 'ADM01',
-                        u: 'superuser',
-                        p: 'SuperUser#2026',
+                        u: DEFAULT_LOGIN_ACCOUNT.username,
+                        p: DEFAULT_LOGIN_ACCOUNT.password,
                       },
                       {
                         label: 'Finance',

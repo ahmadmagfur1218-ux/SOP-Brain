@@ -33,7 +33,10 @@ import {
 import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
-import { LOCAL_BRIDGE_SCRIPT } from '../lib/erpBridgeTemplate';
+import {
+  EXPECTED_ERP_BRIDGE_VERSION,
+  LOCAL_BRIDGE_SCRIPT,
+} from '../lib/erpBridgeTemplate';
 import {
   fetchWarehouseMapGlobalSettings,
   fetchWarehouseMapLayouts,
@@ -43,6 +46,7 @@ import type {
   PendingNavigationTarget,
   PendingTransactionsSummaryResponse,
 } from '../config/pendingTransactionRules';
+import { ErpDocDetailModal, type ErpInspectTarget } from './ErpDocDetailModal';
 import { ErpSalesPanel } from './ErpSalesPanel';
 import { ErpPurchasingPanel } from './ErpPurchasingPanel';
 import { ErpFinancePanel } from './ErpFinancePanel';
@@ -104,7 +108,17 @@ interface ErpColumnMapping {
 interface ErpConnectionStatus {
   configured: boolean;
   connected: boolean;
-  mode?: 'bridge' | 'direct' | 'accurate';
+  // [ACCESS-CONTROL] Flag dari server menandakan apakah user berhak mengelola koneksi DB
+  canManageConnection?: boolean;
+  mode?: 'bridge' | 'direct' | 'accurate' | 'demo';
+  demoModeActive?: boolean;
+  demoInfo?: {
+    enabled: boolean;
+    dbExists: boolean;
+    dbSizeKB?: number;
+    updatedAt?: string;
+    updatedBy?: string;
+  };
   stockMode?: 'myerpplus' | 'custom';
   salesSupported?: boolean;
   purchasingSupported?: boolean;
@@ -119,6 +133,9 @@ interface ErpConnectionStatus {
   warehouses?: string[];
   availableTables?: string[];
   detectedColumns?: ErpColumnMapping;
+  bridgeVersion?: string | null;
+  expectedBridgeVersion?: string;
+  bridgeUpdateAvailable?: boolean;
   error?: string;
 }
 
@@ -151,6 +168,8 @@ interface ErpStockQueryResult {
 interface ErpStockViewProps {
   idToken: string;
   user: UserProfile;
+  // [ACCESS-CONTROL] Flag role Administrator untuk pembatasan tampilan pengaturan koneksi DB
+  isSystemAdmin?: boolean;
   directory: DirectoryMember[];
   activeModuleExternal?: ErpModuleTab;
   onActiveModuleChange?: (mod: ErpModuleTab) => void;
@@ -247,6 +266,7 @@ function downloadBridgeScript(): void {
 export function ErpStockView({
   idToken,
   user,
+  isSystemAdmin,
   directory,
   activeModuleExternal,
   onActiveModuleChange,
@@ -259,11 +279,18 @@ export function ErpStockView({
   onPinChart,
   onOpenDashboard,
 }: ErpStockViewProps) {
+  const [inspectTarget, setInspectTarget] = useState<ErpInspectTarget | null>(null);
   const { t, tr, formatNumber } = useI18n();
   const [status, setStatus] = useState<ErpConnectionStatus | null>(null);
+  // [ACCESS-CONTROL] Hanya username 'administrator' (dikonfirmasi oleh server lewat canManageConnection === true)
+  // yang boleh melihat/mengklik tombol aktifkan mode Live/Demo & pengaturan koneksi database.
+  const isAdministrator = Boolean(isSystemAdmin);
+  const canManageConnection = isAdministrator && status?.canManageConnection === true;
+  const adminDownloadBridge = canManageConnection ? downloadBridgeScript : undefined;
   const [stockData, setStockData] = useState<ErpStockQueryResult | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [loadingStock, setLoadingStock] = useState(false);
+  const [switchingDemoMode, setSwitchingDemoMode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [setupMode, setSetupMode] = useState<'bridge' | 'direct' | 'accurate'>('bridge');
@@ -416,6 +443,48 @@ export function ErpStockView({
       selectedCategory,
       warehouseFilter,
     ]
+  );
+
+  // [ACCESS-CONTROL] Switcher Mode Demo Lokal (Tanpa Bridge) <-> ERP Live — HANYA untuk Administrator
+  const handleDemoModeAction = useCallback(
+    async (payload: { enabled?: boolean; action?: 'toggle' | 'rebuild' | 'delete' }) => {
+      if (!canManageConnection) return;
+      setSwitchingDemoMode(true);
+      setErrorMsg(null);
+      try {
+        const token = await getFreshIdToken(idToken);
+        await fetchApiJson<{ ok: boolean; status?: ErpConnectionStatus }>(
+          '/api/erp/demo-mode',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(payload),
+          },
+          tr(
+            'Gagal mengubah mode koneksi ERP.',
+            'Failed to switch ERP connection mode.',
+            'ERP接続モードの切り替えに失敗しました。'
+          )
+        );
+        await checkStatus(true);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr(
+                'Gagal mengubah mode koneksi ERP.',
+                'Failed to switch ERP connection mode.',
+                'ERP接続モードの切り替えに失敗しました。'
+              )
+        );
+      } finally {
+        setSwitchingDemoMode(false);
+      }
+    },
+    [canManageConnection, checkStatus, idToken, tr]
   );
 
   useEffect(() => {
@@ -729,14 +798,47 @@ export function ErpStockView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={downloadBridgeScript}
-            className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t('erp.downloadBridge')}</span>
-          </button>
+          {/* [ACCESS-CONTROL] Switcher Mode Demo Lokal <-> ERP Live & Unduh Bridge HANYA tampil untuk username 'administrator' */}
+          {canManageConnection && status?.mode === 'demo' && (
+            <button
+              type="button"
+              disabled={switchingDemoMode || loadingStatus}
+              onClick={() => void handleDemoModeAction({ enabled: false })}
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {switchingDemoMode ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Database className="w-3.5 h-3.5" />
+              )}
+              <span>{tr('Aktifkan Mode Live', 'Switch to Live Mode', '本番モードを有効化')}</span>
+            </button>
+          )}
+          {canManageConnection && status?.mode !== 'demo' && (
+            <>
+              <button
+                type="button"
+                disabled={switchingDemoMode || loadingStatus}
+                onClick={() => void handleDemoModeAction({ enabled: true })}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {switchingDemoMode ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+                <span>{tr('Aktifkan Mode Demo', 'Enable Demo Mode', 'デモモードを有効化')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={downloadBridgeScript}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t('erp.downloadBridge')}</span>
+              </button>
+            </>
+          )}
           {activeModule === 'stock' && stockViewMode === 'table' && isDetailVisible && sortedItems.length > 0 && (
             <button
               type="button"
@@ -789,19 +891,30 @@ export function ErpStockView({
               <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--success)]">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span className="truncate">
-                  {status.mode === 'accurate'
+                  {status.mode === 'demo'
                     ? tr(
-                        'Terhubung (Accurate Online API)',
-                        'Connected (Accurate Online API)',
-                        '接続済み (Accurate Online API)'
+                        'Terhubung (Mode Demo Lokal — Tanpa Bridge)',
+                        'Connected (Embedded Local Demo — No Bridge)',
+                        '接続済み（ローカルデモ・ブリッジ不要）'
                       )
-                    : status.mode === 'bridge'
-                      ? t('erp.connectedBridge')
-                      : t('erp.connectedDirect')}
+                    : status.mode === 'accurate'
+                      ? tr(
+                          'Terhubung (Accurate Online API)',
+                          'Connected (Accurate Online API)',
+                          '接続済み (Accurate Online API)'
+                        )
+                      : status.mode === 'bridge'
+                        ? t('erp.connectedBridge')
+                        : t('erp.connectedDirect')}
                 </span>
               </span>
               {typeof status.latencyMs === 'number' && (
                 <span className="font-mono tabular-nums text-[11px]">{formatNumber(status.latencyMs)} ms</span>
+              )}
+              {status.mode === 'bridge' && status.bridgeVersion && (
+                <span className="font-mono text-[11px] text-[var(--text-subtle)]">
+                  Bridge v{status.bridgeVersion}
+                </span>
               )}
             </div>
 
@@ -841,6 +954,39 @@ export function ErpStockView({
             </div>
           </div>
 
+          {/* Bridge Version Update Notice (Administrator only, when local bridge is outdated) */}
+          {status.mode === 'bridge' && status.bridgeUpdateAvailable && canManageConnection && (
+            <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-950 dark:text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="leading-relaxed">
+                  {tr(
+                    `Bridge ERP Lokal terdeteksi ${status.bridgeVersion ? `v${status.bridgeVersion}` : 'versi lama'}. Pembaruan v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION} tersedia (filter stok aktif baktif=1, detail dokumen, profil customer/supplier, dan pencarian global). Setelah mengunduh, jalankan `,
+                    `Local ERP Bridge detected as ${status.bridgeVersion ? `v${status.bridgeVersion}` : 'older version'}. Update v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION} is available (strict active stock filter, document details, contact profiles & global search). After downloading, run `,
+                    `ローカルERPブリッジ（${status.bridgeVersion ? `v${status.bridgeVersion}` : '旧版'}）の更新版 v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION} が利用可能です。ダウンロード後、次を実行してください: `
+                  )}
+                  <code className="font-mono px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50">
+                    pm2 restart nara-erp-bridge
+                  </code>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={downloadBridgeScript}
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {tr(
+                    `Unduh Bridge v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION}`,
+                    `Download Bridge v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION}`,
+                    `ブリッジ v${status.expectedBridgeVersion || EXPECTED_ERP_BRIDGE_VERSION} を入手`
+                  )}
+                </span>
+              </button>
+            </div>
+          )}
+
           {!isActiveModuleAllowed ? (
             <AccessDeniedView
               menuLabel={allModuleTabs.find((m) => m.id === activeModule)?.label || 'Modul ERP'}
@@ -852,19 +998,20 @@ export function ErpStockView({
             <ErpAssetsPanel
               idToken={idToken}
               onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={downloadBridgeScript}
+              onDownloadBridge={adminDownloadBridge}
             />
           ) : activeModule === 'finance' ? (
             <ErpFinancePanel
               idToken={idToken}
               onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={downloadBridgeScript}
+              onDownloadBridge={adminDownloadBridge}
             />
           ) : activeModule === 'purchasing' ? (
             <ErpPurchasingPanel
               idToken={idToken}
               onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={downloadBridgeScript}
+              onDownloadBridge={adminDownloadBridge}
+              onInspectErp={setInspectTarget}
               pendingSummary={pendingSummary}
               pendingNavTarget={pendingNavTarget}
               onClearPendingNav={onClearPendingNav}
@@ -872,7 +1019,7 @@ export function ErpStockView({
           ) : activeModule === 'bi' ? (
             <ErpBusinessIntelligencePanel
               idToken={idToken}
-              onDownloadBridge={downloadBridgeScript}
+              onDownloadBridge={adminDownloadBridge}
               rbacPermissions={rbacPermissions}
               pinnedCharts={pinnedCharts}
               onPinChart={onPinChart}
@@ -881,8 +1028,10 @@ export function ErpStockView({
           ) : activeModule === 'sales' ? (
             <ErpSalesPanel
               idToken={idToken}
+              user={user}
               onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={downloadBridgeScript}
+              onDownloadBridge={adminDownloadBridge}
+              onInspectErp={setInspectTarget}
               pendingSummary={pendingSummary}
               pendingNavTarget={pendingNavTarget}
               onClearPendingNav={onClearPendingNav}
@@ -1006,15 +1155,16 @@ export function ErpStockView({
                   directory={directory}
                   initialSubView={stockViewMode === 'settings' ? 'settings' : 'map'}
                   onSubViewChange={handleMapSubViewChange}
-                  onDownloadBridge={downloadBridgeScript}
+                  onDownloadBridge={adminDownloadBridge}
                   onJumpToStockTable={handleJumpFromMapToStockTable}
                   onVisibilityConfigChange={handleVisibilityConfigChange}
                   formatNumber={formatNumber}
                 />
               ) : (
                 <>
-              {/* Bridge v9 Upgrade Notice if old bridge is still running */}
-              {status.mode === 'bridge' &&
+              {/* [ACCESS-CONTROL] Notice upgrade Bridge v9 hanya tampil untuk Administrator */}
+              {canManageConnection &&
+                status.mode === 'bridge' &&
                 (stockData.activeOnly !== true ||
                   stockData.inventoryOnly !== true ||
                   stockData.intransitBridgeNative === false) && (
@@ -1653,8 +1803,17 @@ export function ErpStockView({
             </>
           )}
         </>
+      ) : !canManageConnection ? (
+        /* [ACCESS-CONTROL] Non-Administrator saat database tidak terkoneksi:
+           Jangan tampilkan form/panel pengaturan koneksi, tampilkan HANYA pesan ini. */
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-10 flex flex-col items-center justify-center text-center gap-3">
+          <div className="w-11 h-11 rounded-full bg-[var(--danger)]/10 border border-[var(--danger)]/25 flex items-center justify-center">
+            <Database className="w-5 h-5 text-[var(--danger)]" />
+          </div>
+          <p className="text-sm font-semibold text-[var(--text)]">Database tidak terkoneksi</p>
+        </div>
       ) : (
-        /* Setup & Diagnostic Panel (No credential input forms in browser UI) */
+        /* [ACCESS-CONTROL] Setup & Diagnostic Panel — HANYA tampil untuk Administrator */
         <div className="space-y-4">
           <div
             className={`rounded-xl border px-4 py-3.5 text-xs flex items-start gap-3 ${
@@ -1690,6 +1849,56 @@ export function ErpStockView({
                     'セキュリティのため、ERP認証情報はブラウザから入力しません。サーバー環境変数で接続を設定してください。'
                   )}
               </p>
+            </div>
+          </div>
+
+          {/* [DEMO-EMBEDDED] Aktivasi Mode Demo Lokal (Tanpa Bridge / Server) — HANYA Administrator */}
+          <div className="bg-[var(--surface)] border border-[var(--accent)]/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <p className="text-xs font-semibold text-[var(--text)] flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                <span>
+                  {tr(
+                    'Mode Demo Presentasi (Data Dummy di Dalam Sistem — Tanpa Bridge)',
+                    'Presentation Demo Mode (Embedded Local Dummy Data — No Bridge)',
+                    'プレゼン用デモモード（アプリ内ダミーデータ・ブリッジ不要）'
+                  )}
+                </span>
+              </p>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                {tr(
+                  'Jalankan seluruh modul ERP & BI menggunakan database demo lokal bawaan tanpa menyalakan bridge atau server MySQL. Pengaturan koneksi live Anda tetap tersimpan aman dan tidak berubah.',
+                  'Run all ERP & BI modules using the built-in local demo database without starting any bridge or external MySQL server. Your live connection settings remain untouched.',
+                  'ブリッジや外部MySQLなしで全ERP・BIモジュールを実行できます。本番接続設定はそのまま保持されます。'
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={switchingDemoMode || loadingStatus}
+                onClick={() => void handleDemoModeAction({ enabled: true })}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {switchingDemoMode ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {tr('Aktifkan Mode Demo Lokal', 'Enable Local Demo Mode', 'ローカルデモを有効化')}
+                </span>
+              </button>
+              {status?.demoInfo?.dbExists && (
+                <button
+                  type="button"
+                  disabled={switchingDemoMode || loadingStatus}
+                  onClick={() => void handleDemoModeAction({ action: 'delete' })}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[var(--danger)] bg-[var(--danger)]/10 border border-[var(--danger)]/30 hover:bg-[var(--danger)]/15 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>{tr('Hapus File DB Demo', 'Delete Demo DB File', 'デモDB削除')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1938,6 +2147,14 @@ node erp-mysql-bridge.mjs`}</pre>
           )}
         </div>
       )}
+
+      {/* Document & Contact Profile Drill-Down Modal */}
+      <ErpDocDetailModal
+        target={inspectTarget}
+        idToken={idToken}
+        onClose={() => setInspectTarget(null)}
+        onDownloadBridge={adminDownloadBridge}
+      />
     </div>
   );
 }

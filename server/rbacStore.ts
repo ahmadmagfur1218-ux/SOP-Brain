@@ -290,7 +290,33 @@ function createSeededRoles(nowIso: string): RbacRoleRecord[] {
 }
 
 function createSeededUsers(nowIso: string): RbacUserRecord[] {
+  const adminDefaultPassword = process.env.ADMIN_DEFAULT_PASSWORD?.trim() || 'SuperUser#2026';
+  const administratorPassword = process.env.ADMINISTRATOR_PASSWORD?.trim() || 'SuperUser#2026';
   return [
+    {
+      id: 'usr-admin',
+      username: 'admin',
+      fullName: 'Admin',
+      email: 'admin@sopbrain.app',
+      roleId: 'role-adm01',
+      passwordHash: hashPassword(adminDefaultPassword),
+      isActive: true,
+      lastLoginAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'usr-administrator',
+      username: 'administrator',
+      fullName: 'Administrator',
+      email: 'administrator@sopbrain.app',
+      roleId: 'role-adm01',
+      passwordHash: hashPassword(administratorPassword),
+      isActive: true,
+      lastLoginAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
     {
       id: 'usr-superuser',
       username: 'superuser',
@@ -426,11 +452,33 @@ function loadStore(): RbacStoreData {
           parsed.auditLogs = [];
         }
         // Ensure ADM01 exists
+        let mutated = false;
         if (!parsed.roles.some((r) => r.isSystemAdmin || r.code === 'ADM01')) {
           parsed.roles.unshift(createSeededRoles(nowIso)[0]);
+          mutated = true;
         }
-        cachedStore = parsed;
-        return cachedStore;
+        // Pastikan akun default login 'admin' dan akun eksklusif pengatur mode Live/Demo 'administrator'
+        // selalu tersedia tanpa menghapus/menimpa akun yang sudah ada.
+        const admRole = parsed.roles.find((r) => r.isSystemAdmin || r.code === 'ADM01');
+        const admRoleId = admRole?.id ?? 'role-adm01';
+        const seededDefaults = createSeededUsers(nowIso).filter(
+          (u) => u.username === 'admin' || u.username === 'administrator',
+        );
+        for (const reqUser of seededDefaults) {
+          const exists = parsed.users.some(
+            (u) => u.username.trim().toLowerCase() === reqUser.username,
+          );
+          if (!exists) {
+            parsed.users.unshift({ ...reqUser, roleId: admRoleId });
+            mutated = true;
+          }
+        }
+        if (mutated) {
+          saveStore(parsed);
+        } else {
+          cachedStore = parsed;
+        }
+        return parsed;
       }
     } catch (err) {
       console.error('Failed to read RBAC store, re-seeding:', err);

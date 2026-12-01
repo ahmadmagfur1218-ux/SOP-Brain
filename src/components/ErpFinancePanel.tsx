@@ -193,7 +193,8 @@ type FinancePreset = 'since_mar' | 'full_2026' | 'mar_2026' | 'apr_2026' | 'this
 interface ErpFinancePanelProps {
   idToken: string;
   onAskAiQuestion: (question: string) => void;
-  onDownloadBridge: () => void;
+  // [ACCESS-CONTROL] Opsional — hanya diteruskan untuk Administrator
+  onDownloadBridge?: () => void;
 }
 
 const ACTIVE_CUTOFF_DATE = '2026-03-01';
@@ -408,14 +409,16 @@ export function ErpFinancePanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onDownloadBridge}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t('erp.downloadBridge')}</span>
-          </button>
+          {onDownloadBridge && (
+            <button
+              type="button"
+              onClick={onDownloadBridge}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t('erp.downloadBridge')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void fetchFinance({ q: appliedSearch, dateFrom, dateTo, refresh: true })}

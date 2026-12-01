@@ -1,5 +1,3 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import type { PendingTransactionsSummaryResponse } from '../config/pendingTransactionRules';
 
 export interface ExecutiveErpPulseData {
@@ -66,7 +64,25 @@ function fmtNum(val: number): string {
   return Math.round(val || 0).toLocaleString('id-ID');
 }
 
-export function exportExecutiveManagementPdf(input: ExecutivePdfInput): void {
+const PENDING_RULE_LABELS: Record<string, string> = {
+  purchasing_po_need_approve: 'PO Menunggu Persetujuan',
+  purchasing_po_approved: 'PO Approved Menunggu GRN',
+  purchasing_po_in_progress: 'PO In Progress (Parsial)',
+  purchasing_grn_pending_ri: 'GRN Belum Faktur (RI)',
+  purchasing_pr_pending_po: 'PR Approved Menunggu PO',
+  purchasing_ri_pending_vp: 'Faktur Pembelian Belum Lunas',
+  sales_so_approved: 'SO Approved Menunggu DO',
+  sales_so_in_progress: 'SO In Progress (Parsial)',
+  sales_do_pending_approval: 'DO Menunggu Persetujuan',
+  sales_do_pending_si: 'DO Belum Faktur (SI)',
+};
+
+export async function exportExecutiveManagementPdf(input: ExecutivePdfInput): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -208,15 +224,15 @@ export function exportExecutiveManagementPdf(input: ExecutivePdfInput): void {
   doc.text('2. Notifikasi Transaksi Menunggu Tindak Lanjut', marginX, y);
   y += 4;
 
-  const activePendingRules = (input.pendingSummary?.rules || []).filter((r) => r.totalCount > 0);
+  const activePendingRules = (input.pendingSummary?.rules || []).filter((r) => r.count > 0);
   const pendingRows =
     activePendingRules.length > 0
       ? activePendingRules.map((r) => [
           r.module === 'purchasing' ? 'Pembelian' : 'Penjualan',
-          r.label,
-          fmtNum(r.totalCount),
-          fmtNum(r.overdueCount),
-          r.oldestDays > 0 ? `${r.oldestDays} hari` : '-',
+          PENDING_RULE_LABELS[r.ruleId] || r.ruleId,
+          fmtNum(r.count),
+          fmtNum(r.urgencyBreakdown?.overdue || 0),
+          r.oldestAgeDays > 0 ? `${r.oldestAgeDays} hari` : '-',
         ])
       : [['-', 'Tidak ada transaksi pending yang memerlukan tindak lanjut saat ini', '0', '0', '-']];
 

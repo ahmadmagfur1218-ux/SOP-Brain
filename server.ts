@@ -21,6 +21,7 @@ import {
   embedSopLogicalChunks,
   formatGeminiErrorMessage,
   generateGroundedSopAnswer,
+  isConversationalOrGreetingQuery,
   reviseSopWithFeedbackAi,
   streamGroundedSopAnswer,
   structureSopWithAi,
@@ -51,6 +52,13 @@ import {
   type ErpDocDetailType,
   type ErpStockAiContext,
 } from './server/erpMysql.ts';
+import {
+  deleteEmbeddedDemoDb,
+  getEmbeddedDemoStatusInfo,
+  isEmbeddedDemoModeActive,
+  rebuildEmbeddedDemoDb,
+  setEmbeddedDemoMode,
+} from './server/erpEmbeddedDemoDb.ts';
 import {
   buildAccurateAiContext,
   invalidateAccurateCache,
@@ -275,6 +283,37 @@ const requireMenuAccess =
     }
     next();
   };
+
+// [ACCESS-CONTROL] Helper & middleware khusus pengaturan koneksi DB & switcher Mode Live/Demo:
+// Dibatasi KETAT hanya untuk akun dengan username 'administrator' (dan role Administrator ADM01).
+const isSystemAdministrator = (req: AuthRequest): boolean =>
+  Boolean(req.rbacRole?.isSystemAdmin || req.rbacRole?.code === 'ADM01');
+
+const isConnectionSettingsAdministrator = (req: AuthRequest): boolean =>
+  Boolean(
+    isSystemAdministrator(req) &&
+      req.rbacUser?.username?.trim().toLowerCase() === 'administrator',
+  );
+
+const requireConnectionSettingsAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!isConnectionSettingsAdministrator(req)) {
+    res.status(403).json({
+      error:
+        'Pengaturan koneksi database dan tombol ganti mode Live/Demo hanya dapat diakses oleh username administrator.',
+      code: 'FORBIDDEN_ADMIN_ONLY',
+    });
+    return;
+  }
+  next();
+};
+
+// [ACCESS-CONTROL] Sanitasi pesan error koneksi ERP untuk user selain username administrator
+const formatErpErrorForCaller = (req: AuthRequest, err: unknown, fallback: string): string => {
+  if (isConnectionSettingsAdministrator(req)) {
+    return err instanceof Error ? err.message : fallback;
+  }
+  return 'Database tidak terkoneksi';
+};
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -820,16 +859,133 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // External ERP (Accurate Online API or MySQL Read-Only) connection status & diagnostics
-  app.get('/api/erp/status', requireAuth, async (_req: AuthRequest, res: Response) => {
+  // [ACCESS-CONTROL] Endpoint khusus pengaturan & diagnostik koneksi database (HANYA username 'administrator')
+  // User lain (termasuk 'admin' biasa) yang mencoba mengakses langsung akan diblokir server (HTTP 403).
+  app.get(
+    '/api/erp/connection-settings',
+    requireAuth,
+    requireConnectionSettingsAdmin,
+    async (_req: AuthRequest, res: Response) => {
+      try {
+        const useAccurate = isAccurateProviderActive() && !isEmbeddedDemoModeActive();
+        const status = useAccurate
+          ? await testAccurateConnection()
+          : await testErpMysqlConnection();
+        res.json({
+          ...status,
+          canManageConnection: true,
+          demoInfo: getEmbeddedDemoStatusInfo(),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memeriksa koneksi ERP.';
+        res.status(500).json({
+          configured: true,
+          connected: false,
+          canManageConnection: true,
+          demoInfo: getEmbeddedDemoStatusInfo(),
+          error: message,
+        });
+      }
+    }
+  );
+
+  // [ACCESS-CONTROL] Switcher Mode Demo Lokal (Embedded) <-> Koneksi ERP Live (HANYA username 'administrator')
+  // Tidak mengubah file .env atau kredensial database live sama sekali.
+  app.post(
+    '/api/erp/demo-mode',
+    requireAuth,
+    requireConnectionSettingsAdmin,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const { enabled, action } = (req.body || {}) as {
+          enabled?: boolean;
+          action?: 'toggle' | 'rebuild' | 'delete';
+        };
+        const actor = req.rbacUser?.username || req.rbacUser?.email || 'administrator';
+
+        let demoInfo;
+        if (action === 'delete') {
+          demoInfo = deleteEmbeddedDemoDb(actor);
+        } else if (action === 'rebuild') {
+          demoInfo = rebuildEmbeddedDemoDb(actor);
+        } else {
+          if (typeof enabled !== 'boolean') {
+            res.status(400).json({ error: 'Parameter enabled (boolean) wajib diisi.' });
+            return;
+          }
+          demoInfo = setEmbeddedDemoMode(enabled, actor);
+        }
+
+        // Bersihkan seluruh cache ERP agar data langsung sinkron dengan sumber baru
+        invalidateErpStockCache();
+        invalidateAccurateCache();
+        invalidateErpSalesBiCache();
+        invalidateErpPurchasingBiCache();
+        invalidateErpInventoryBiCache();
+        invalidateErpProductionBiCache();
+        invalidateErpUserAccessCache();
+        invalidatePendingTransactionsCache();
+        invalidateCallerProfileCache();
+
+        const useAccurate = isAccurateProviderActive() && !isEmbeddedDemoModeActive();
+        const status = useAccurate
+          ? await testAccurateConnection()
+          : await testErpMysqlConnection();
+
+        res.json({
+          ok: true,
+          demoInfo,
+          status: { ...status, canManageConnection: true, demoInfo },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal mengubah mode demo lokal.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // [ACCESS-CONTROL] Status koneksi ERP:
+  // - Hanya username 'administrator' mendapat detail diagnostik lengkap & hak ganti mode Live/Demo.
+  // - User lain (termasuk 'admin') hanya mendapat status minimal dan pesan "Database tidak terkoneksi" bila terputus.
+  app.get('/api/erp/status', requireAuth, async (req: AuthRequest, res: Response) => {
+    const canManage = isConnectionSettingsAdministrator(req);
     try {
-      const status = isAccurateProviderActive()
+      const useAccurate = isAccurateProviderActive() && !isEmbeddedDemoModeActive();
+      const status = useAccurate
         ? await testAccurateConnection()
         : await testErpMysqlConnection();
-      res.json(status);
+      if (!canManage) {
+        res.json({
+          configured: status.connected,
+          connected: status.connected,
+          canManageConnection: false,
+          ...(status.connected ? { mode: status.mode } : { error: 'Database tidak terkoneksi' }),
+        });
+        return;
+      }
+      res.json({
+        ...status,
+        canManageConnection: true,
+        demoInfo: getEmbeddedDemoStatusInfo(),
+      });
     } catch (err) {
+      if (!canManage) {
+        res.status(200).json({
+          configured: false,
+          connected: false,
+          canManageConnection: false,
+          error: 'Database tidak terkoneksi',
+        });
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Gagal memeriksa koneksi ERP.';
-      res.status(500).json({ configured: true, connected: false, error: message });
+      res.status(500).json({
+        configured: true,
+        connected: false,
+        canManageConnection: true,
+        demoInfo: getEmbeddedDemoStatusInfo(),
+        error: message,
+      });
     }
   });
 
@@ -868,9 +1024,10 @@ async function startServer() {
         : await queryErpWarehouseStock(stockParams);
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data stok gudang dari ERP.';
-      res.status(500).json({ error: message });
+      // [ACCESS-CONTROL] Sembunyikan detail koneksi/bridge dari non-Administrator
+      res.status(500).json({
+        error: formatErpErrorForCaller(req, err, 'Gagal mengambil data stok gudang dari ERP.'),
+      });
     }
   });
 
@@ -887,9 +1044,9 @@ async function startServer() {
         : await queryErpWarehousesMaster({ bypassCache });
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil daftar master gudang dari ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(req, err, 'Gagal mengambil daftar master gudang dari ERP.'),
+      });
     }
   });
 
@@ -918,9 +1075,13 @@ async function startServer() {
         : await queryErpSalesData(salesParams);
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data penjualan (m5) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data penjualan (m5) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -942,11 +1103,13 @@ async function startServer() {
       });
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Gagal mengambil data Business Intelligence Sales (m5) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data Business Intelligence Sales (m5) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -968,11 +1131,13 @@ async function startServer() {
       });
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Gagal mengambil data Business Intelligence Purchasing (m4) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data Business Intelligence Purchasing (m4) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -994,11 +1159,13 @@ async function startServer() {
       });
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Gagal mengambil data Business Intelligence Inventory (m1) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data Business Intelligence Inventory (m1) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -1020,11 +1187,13 @@ async function startServer() {
       });
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Gagal mengambil data Business Intelligence Production (m6) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data Business Intelligence Production (m6) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -1053,9 +1222,9 @@ async function startServer() {
         : await queryErpPurchasingData(purchParams);
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data purchasing dari ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(req, err, 'Gagal mengambil data purchasing dari ERP.'),
+      });
     }
   });
 
@@ -1082,9 +1251,9 @@ async function startServer() {
         : await queryErpFinanceData(finParams);
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data keuangan dari ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(req, err, 'Gagal mengambil data keuangan dari ERP.'),
+      });
     }
   });
 
@@ -1114,9 +1283,13 @@ async function startServer() {
         : await queryErpAssetsData(assetParams);
       res.json(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengambil data aset tetap (m7) dari MySQL ERP.';
-      res.status(500).json({ error: message });
+      res.status(500).json({
+        error: formatErpErrorForCaller(
+          req,
+          err,
+          'Gagal mengambil data aset tetap (m7) dari MySQL ERP.'
+        ),
+      });
     }
   });
 
@@ -1527,15 +1700,20 @@ async function startServer() {
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
         res.setHeader('X-Accel-Buffering', 'no');
+        res.socket?.setNoDelay?.(true);
         res.flushHeaders?.();
 
         let closed = false;
-        req.on('close', () => {
-          closed = true;
+        // Gunakan res.on('close') bukan req.on('close'): di Node.js v16+, req.on('close') langsung
+        // terpicu sesaat setelah express.json() selesai membaca body POST sehingga memutus SSE lebih awal.
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            closed = true;
+          }
         });
 
         const sendEvent = (payload: Record<string, unknown>) => {
-          if (closed) return;
+          if (closed || res.writableEnded) return;
           res.write(`data: ${JSON.stringify(payload)}\n\n`);
         };
 
@@ -1610,8 +1788,14 @@ async function startServer() {
                 })
             : Promise.resolve(undefined);
 
+        const isPureGreeting =
+          !wantsErpStockContext &&
+          !wantsAssetContext &&
+          !explicitlyAsksSopPolicy &&
+          isConversationalOrGreetingQuery(safeQuestion);
+
         const erpStockContextPromise: Promise<ErpStockAiContext | undefined> = wantsErpStockContext
-          ? (isAccurateProviderActive()
+          ? (isAccurateProviderActive() && !isEmbeddedDemoModeActive()
               ? buildAccurateAiContext(safeQuestion, safeHistory, allowedScopes)
               : buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes)
             ).catch((erpErr) => {
@@ -1625,20 +1809,24 @@ async function startServer() {
         let assetMaintenanceContext: AssetMaintenanceAiContext | undefined;
         let erpStockContext: ErpStockAiContext | undefined;
 
-        if (!allowedScopes.sop || !hasFirebaseToken) {
+        if (isPureGreeting || !allowedScopes.sop || !hasFirebaseToken) {
           accessibleChunks = [];
+          precomputedEmbedding = [];
           [assetMaintenanceContext, erpStockContext] = await Promise.all([
             assetContextPromise,
             erpStockContextPromise,
           ]);
         } else if (cachedChunks && cachedChunks.length === 0) {
           accessibleChunks = cachedChunks;
+          precomputedEmbedding = [];
           [assetMaintenanceContext, erpStockContext] = await Promise.all([
             assetContextPromise,
             erpStockContextPromise,
           ]);
         } else {
           const retrievalQuery = buildRetrievalQuery(safeQuestion, safeHistory);
+          const hasStoredEmbeddings =
+            !cachedChunks || cachedChunks.some((c) => Array.isArray(c.embedding) && c.embedding.length > 0);
           const [chunksResult, embeddingResult, assetCtxResult, erpCtxResult] = await Promise.all([
             cachedChunks
               ? Promise.resolve(cachedChunks)
@@ -1649,9 +1837,9 @@ async function startServer() {
                     uid: req.user!.uid,
                     email: req.user!.email,
                   }),
-            isPureErpDataQuery
+            isPureErpDataQuery || !hasStoredEmbeddings
               ? Promise.resolve(undefined)
-              : tryEmbedText(retrievalQuery, true, 1200),
+              : tryEmbedText(retrievalQuery, true, 450),
             assetContextPromise,
             erpStockContextPromise,
           ]);
@@ -1792,8 +1980,14 @@ async function startServer() {
                 })
             : Promise.resolve(undefined);
 
+        const isPureGreeting =
+          !wantsErpStockContext &&
+          !wantsAssetContext &&
+          !explicitlyAsksSopPolicy &&
+          isConversationalOrGreetingQuery(safeQuestion);
+
         const erpStockContextPromise: Promise<ErpStockAiContext | undefined> = wantsErpStockContext
-          ? (isAccurateProviderActive()
+          ? (isAccurateProviderActive() && !isEmbeddedDemoModeActive()
               ? buildAccurateAiContext(safeQuestion, safeHistory, allowedScopes)
               : buildErpCombinedAiContext(safeQuestion, safeHistory, allowedScopes)
             ).catch((erpErr) => {
@@ -1807,20 +2001,24 @@ async function startServer() {
         let assetMaintenanceContext: AssetMaintenanceAiContext | undefined;
         let erpStockContext: ErpStockAiContext | undefined;
 
-        if (!allowedScopes.sop || !hasFirebaseToken) {
+        if (isPureGreeting || !allowedScopes.sop || !hasFirebaseToken) {
           accessibleChunks = [];
+          precomputedEmbedding = [];
           [assetMaintenanceContext, erpStockContext] = await Promise.all([
             assetContextPromise,
             erpStockContextPromise,
           ]);
         } else if (cachedChunks && cachedChunks.length === 0) {
           accessibleChunks = cachedChunks;
+          precomputedEmbedding = [];
           [assetMaintenanceContext, erpStockContext] = await Promise.all([
             assetContextPromise,
             erpStockContextPromise,
           ]);
         } else {
           const retrievalQuery = buildRetrievalQuery(safeQuestion, safeHistory);
+          const hasStoredEmbeddings =
+            !cachedChunks || cachedChunks.some((c) => Array.isArray(c.embedding) && c.embedding.length > 0);
           const [chunksResult, embeddingResult, assetCtxResult, erpCtxResult] = await Promise.all([
             cachedChunks
               ? Promise.resolve(cachedChunks)
@@ -1831,9 +2029,9 @@ async function startServer() {
                     uid: req.user!.uid,
                     email: req.user!.email,
                   }),
-            isPureErpDataQuery
+            isPureErpDataQuery || !hasStoredEmbeddings
               ? Promise.resolve(undefined)
-              : tryEmbedText(retrievalQuery, true, 1200),
+              : tryEmbedText(retrievalQuery, true, 450),
             assetContextPromise,
             erpStockContextPromise,
           ]);

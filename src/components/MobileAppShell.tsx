@@ -153,7 +153,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   const { t } = useI18n();
 
   return (
-    <header className="lg:hidden sticky top-0 z-30 pt-safe bg-[var(--surface)]/92 backdrop-blur-md border-b border-[var(--border)]">
+    <header className="lg:hidden shrink-0 sticky top-0 z-30 pt-safe bg-[var(--surface)]/92 backdrop-blur-md border-b border-[var(--border)]">
       <div className="h-14 px-3.5 flex items-center justify-between gap-2">
         {/* Left: App Brand Mark + Current Screen Title */}
         <button

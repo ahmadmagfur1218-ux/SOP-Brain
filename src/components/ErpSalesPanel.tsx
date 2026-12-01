@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Download,
   Filter,
   Loader2,
+  MessageCircle,
   MessageSquareText,
   RefreshCw,
   Search,
@@ -16,9 +18,17 @@ import {
   type StandardDocStatusChip,
 } from '../config/pendingTransactionRules';
 import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
+import {
+  buildInvoiceFollowupId,
+  buildOverdueReminderText,
+  subscribeInvoiceFollowups,
+  type InvoiceFollowupRecord,
+} from '../lib/erpWorkspaceService';
 import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
+import type { UserProfile } from '../types/sop';
 import { AccessDeniedView } from './AccessDeniedView';
+import type { ErpInspectTarget } from './ErpDocDetailModal';
 import { ErpPeriodFilterBar } from './ErpPeriodFilterBar';
 import { ErpSalesmanKpiView } from './ErpSalesmanKpiView';
 import {
@@ -190,8 +200,11 @@ type SalesSubTab = 'overview' | 'salesman' | 'invoices' | 'unpaid' | 'so' | 'do'
 
 interface ErpSalesPanelProps {
   idToken: string;
+  user?: UserProfile;
   onAskAiQuestion: (question: string) => void;
-  onDownloadBridge: () => void;
+  // [ACCESS-CONTROL] Opsional — hanya diteruskan untuk Administrator
+  onDownloadBridge?: () => void;
+  onInspectErp?: (target: ErpInspectTarget) => void;
   pendingSummary?: PendingTransactionsSummaryResponse | null;
   pendingNavTarget?: PendingNavigationTarget | null;
   onClearPendingNav?: () => void;
@@ -232,8 +245,10 @@ function getPresetDates(preset: Exclude<SalesPreset, 'custom'>): {
 
 export function ErpSalesPanel({
   idToken,
+  user,
   onAskAiQuestion,
   onDownloadBridge,
+  onInspectErp,
   pendingSummary,
   pendingNavTarget,
   onClearPendingNav,
@@ -243,6 +258,41 @@ export function ErpSalesPanel({
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<SalesSubTab>('overview');
+  const [followups, setFollowups] = useState<Record<string, InvoiceFollowupRecord>>({});
+  const [copiedWaKey, setCopiedWaKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (subTab !== 'unpaid') return;
+    const unsub = subscribeInvoiceFollowups(setFollowups);
+    return () => unsub();
+  }, [subTab]);
+
+  const handleCopyUnpaidWa = async (inv: ErpSalesInvoiceRow) => {
+    const dueMs = inv.dueDate ? Date.parse(`${inv.dueDate.slice(0, 10)}T00:00:00Z`) : NaN;
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const daysOverdue = Number.isFinite(dueMs)
+      ? Math.max(0, Math.floor((todayUtc - dueMs) / 86_400_000))
+      : 0;
+    const text = buildOverdueReminderText({
+      channel: 'whatsapp',
+      customerName: inv.customerName,
+      docNo: inv.docNo,
+      invoiceDate: inv.date,
+      dueDate: inv.dueDate,
+      daysOverdue,
+      balanceAmount: inv.balance,
+      senderName: user?.displayName,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      const token = `${inv.id}-${inv.docNo}`;
+      setCopiedWaKey(token);
+      setTimeout(() => setCopiedWaKey((prev) => (prev === token ? null : prev)), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
   const [invoiceStatusChip, setInvoiceStatusChip] = useState<StandardDocStatusChip>('all');
   const [returnStatusChip, setReturnStatusChip] = useState<StandardDocStatusChip>('all');
   const [soStatusChip, setSoStatusChip] = useState<StandardDocStatusChip>('all');
@@ -544,14 +594,16 @@ export function ErpSalesPanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onDownloadBridge}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t('erp.downloadBridge')}</span>
-          </button>
+          {onDownloadBridge && (
+            <button
+              type="button"
+              onClick={onDownloadBridge}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] rounded-lg cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t('erp.downloadBridge')}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void fetchSales({ q: appliedSearch, dateFrom, dateTo, refresh: true })}
@@ -879,7 +931,24 @@ export function ErpSalesPanel({
                     {data.topCustomers.map((c) => (
                       <tr key={`${c.customerId}-${c.customerCode}`} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                         <td className="px-3.5 py-2">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">{c.customerName}</div>
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({
+                                  mode: 'contact',
+                                  contactType: 'customer',
+                                  id: c.customerId,
+                                  name: c.customerName,
+                                })
+                              }
+                              className="font-medium text-slate-900 dark:text-slate-100 hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                            >
+                              {c.customerName}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-900 dark:text-slate-100">{c.customerName}</div>
+                          )}
                           <div className="font-mono text-[11px] text-slate-500">{c.customerCode}</div>
                         </td>
                         <td className="px-3.5 py-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -956,6 +1025,8 @@ export function ErpSalesPanel({
           }}
           onAskAiQuestion={onAskAiQuestion}
           onDownloadBridge={onDownloadBridge}
+          user={user}
+          onInspectErp={onInspectErp}
         />
       )}
 
@@ -1000,57 +1071,126 @@ export function ErpSalesPanel({
                       </td>
                     </tr>
                   ) : (
-                    invoicesPaging.paginatedItems.map((inv) => (
-                      <tr key={inv.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
-                        <td className="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {inv.docNo}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {inv.date || '-'}
-                          {inv.isCarryOver && (
-                            <span className="ml-1.5 font-sans text-[11px] text-[var(--accent-text)] dark:text-[var(--accent)]">
-                              · {tr('Carry-over', 'Carry-over', '繰越')}
-                            </span>
-                          )}
-                        </td>
-                        <td
-                          className={`px-4 py-2.5 font-mono whitespace-nowrap ${
-                            inv.isOverdue
-                              ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                              : 'text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          {inv.dueDate || '-'}
-                          {inv.isOverdue ? ` (${tr('Jatuh Tempo', 'Overdue', '期限超過')})` : ''}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{inv.customerName}</td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {inv.salesmanName && inv.salesmanName !== '-' ? inv.salesmanName : (
-                            <span className="italic text-slate-400 dark:text-slate-500">-</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {fmtIdr(inv.total)}
-                        </td>
-                        <td
-                          className={`px-4 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                            inv.balance > 0
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {inv.isPaid || inv.balance <= 0
-                            ? tr('Lunas', 'Paid', '入金済')
-                            : fmtIdr(inv.balance)}
-                        </td>
-                        <td className="px-4 py-2.5 whitespace-nowrap">
-                          <ErpStatusBadge
-                            statusCode={inv.statusCode}
-                            rawLabel={inv.statusLabel}
-                          />
-                        </td>
-                      </tr>
-                    ))
+                    invoicesPaging.paginatedItems.map((inv) => {
+                      const fRec =
+                        subTab === 'unpaid'
+                          ? followups[buildInvoiceFollowupId(inv.id, inv.docNo)]
+                          : undefined;
+                      const isWaCopied = copiedWaKey === `${inv.id}-${inv.docNo}`;
+                      return (
+                        <tr key={inv.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({
+                                    mode: 'doc',
+                                    docType: 'si',
+                                    id: inv.id,
+                                    docNo: inv.docNo,
+                                  })
+                                }
+                                className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline font-semibold cursor-pointer"
+                              >
+                                {inv.docNo}
+                              </button>
+                            ) : (
+                              inv.docNo
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {inv.date || '-'}
+                            {inv.isCarryOver && (
+                              <span className="ml-1.5 font-sans text-[11px] text-[var(--accent-text)] dark:text-[var(--accent)]">
+                                · {tr('Carry-over', 'Carry-over', '繰越')}
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 font-mono whitespace-nowrap ${
+                              inv.isOverdue
+                                ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {inv.dueDate || '-'}
+                            {inv.isOverdue ? ` (${tr('Jatuh Tempo', 'Overdue', '期限超過')})` : ''}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({
+                                    mode: 'contact',
+                                    contactType: 'customer',
+                                    name: inv.customerName,
+                                  })
+                                }
+                                className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                              >
+                                {inv.customerName}
+                              </button>
+                            ) : (
+                              inv.customerName
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {inv.salesmanName && inv.salesmanName !== '-' ? inv.salesmanName : (
+                              <span className="italic text-slate-400 dark:text-slate-500">-</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {fmtIdr(inv.total)}
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                              inv.balance > 0
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {inv.isPaid || inv.balance <= 0
+                              ? tr('Lunas', 'Paid', '入金済')
+                              : fmtIdr(inv.balance)}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <ErpStatusBadge
+                                statusCode={inv.statusCode}
+                                rawLabel={inv.statusLabel}
+                              />
+                              {subTab === 'unpaid' && inv.isOverdue && inv.balance > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyUnpaidWa(inv)}
+                                  title={tr(
+                                    'Salin pesan pengingat WhatsApp',
+                                    'Copy WhatsApp reminder',
+                                    'WhatsAppリマインダーをコピー'
+                                  )}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded border border-[var(--border)] dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                >
+                                  {isWaCopied ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <MessageCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  )}
+                                  <span>{isWaCopied ? tr('Tersalin', 'Copied', '済') : 'WA'}</span>
+                                </button>
+                              )}
+                            </div>
+                            {fRec && (
+                              <div className="text-[10px] text-teal-700 dark:text-teal-400 mt-0.5">
+                                {fRec.status}
+                                {fRec.promiseDate ? ` · ${fRec.promiseDate}` : ''}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1121,7 +1261,19 @@ export function ErpSalesPanel({
                     paginatedSalesOrders.map((so) => (
                       <tr key={so.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                         <td className="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {so.docNo}
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({ mode: 'doc', docType: 'so', id: so.id, docNo: so.docNo })
+                              }
+                              className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline font-semibold cursor-pointer"
+                            >
+                              {so.docNo}
+                            </button>
+                          ) : (
+                            so.docNo
+                          )}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {so.date || '-'}
@@ -1129,7 +1281,25 @@ export function ErpSalesPanel({
                         <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {so.shipDate || '-'}
                         </td>
-                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{so.customerName}</td>
+                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({
+                                  mode: 'contact',
+                                  contactType: 'customer',
+                                  name: so.customerName,
+                                })
+                              }
+                              className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                            >
+                              {so.customerName}
+                            </button>
+                          ) : (
+                            so.customerName
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{so.warehouse}</td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                           {fmtIdr(so.total)}
@@ -1213,12 +1383,42 @@ export function ErpSalesPanel({
                     paginatedDeliveryOrders.map((d) => (
                       <tr key={d.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                         <td className="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {d.docNo}
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({ mode: 'doc', docType: 'do', id: d.id, docNo: d.docNo })
+                              }
+                              className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline font-semibold cursor-pointer"
+                            >
+                              {d.docNo}
+                            </button>
+                          ) : (
+                            d.docNo
+                          )}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {d.date || '-'}
                         </td>
-                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{d.customerName}</td>
+                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({
+                                  mode: 'contact',
+                                  contactType: 'customer',
+                                  name: d.customerName,
+                                })
+                              }
+                              className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                            >
+                              {d.customerName}
+                            </button>
+                          ) : (
+                            d.customerName
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{d.warehouse}</td>
                         <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{d.expedition}</td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -1280,12 +1480,42 @@ export function ErpSalesPanel({
                     returnsPaging.paginatedItems.map((sr) => (
                       <tr key={sr.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                         <td className="px-4 py-2.5 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {sr.docNo}
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({ mode: 'doc', docType: 'sr', id: sr.id, docNo: sr.docNo })
+                              }
+                              className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline font-semibold cursor-pointer"
+                            >
+                              {sr.docNo}
+                            </button>
+                          ) : (
+                            sr.docNo
+                          )}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {sr.date || '-'}
                         </td>
-                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">{sr.customerName}</td>
+                        <td className="px-4 py-2.5 text-slate-900 dark:text-slate-100">
+                          {onInspectErp ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectErp({
+                                  mode: 'contact',
+                                  contactType: 'customer',
+                                  name: sr.customerName,
+                                })
+                              }
+                              className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                            >
+                              {sr.customerName}
+                            </button>
+                          ) : (
+                            sr.customerName
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{sr.warehouse}</td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-400 whitespace-nowrap">
                           {fmtIdr(sr.total)}

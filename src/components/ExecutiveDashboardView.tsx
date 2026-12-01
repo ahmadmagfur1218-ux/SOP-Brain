@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BarChart3,
   BookOpen,
   Calendar,
   ChevronRight,
   Columns2,
+  FileDown,
   Globe,
   Lock,
   MessageSquarePlus,
@@ -15,8 +17,16 @@ import {
   RefreshCw,
   Rows2,
   Search,
+  TrendingUp,
+  Wallet,
   Wrench,
 } from 'lucide-react';
+import { fetchApiJson } from '../lib/apiClient';
+import { getFreshIdToken } from '../lib/firebase';
+import {
+  exportExecutiveManagementPdf,
+  type ExecutiveErpPulseData,
+} from '../lib/executivePdfReport';
 import { useI18n } from '../lib/i18n';
 import type { ActiveView } from '../App';
 import type {
@@ -75,6 +85,16 @@ interface ExecutiveDashboardViewProps {
   pendingError?: string | null;
   onSelectPendingRule?: (rule: PendingRuleEvaluation) => void;
   onRefreshPending?: () => void;
+  idToken?: string;
+  onNavigateErpModule?: (module: 'stock' | 'sales' | 'purchasing') => void;
+}
+
+function fmtCompactIdr(val: number): string {
+  const abs = Math.abs(val || 0);
+  const sign = val < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) return `${sign}Rp ${(abs / 1_000_000_000).toFixed(2)} M`;
+  if (abs >= 1_000_000) return `${sign}Rp ${(abs / 1_000_000).toFixed(1)} Jt`;
+  return `${sign}Rp ${Math.round(abs).toLocaleString('id-ID')}`;
 }
 
 export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
@@ -98,12 +118,41 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   pendingError = null,
   onSelectPendingRule,
   onRefreshPending,
+  idToken,
+  onNavigateErpModule,
 }) => {
   const { t, tr, formatNumber, formatDate } = useI18n();
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'shared'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutCols, setLayoutCols] = useState<1 | 2>(2);
   const [refreshing, setRefreshing] = useState(false);
+  const [erpPulse, setErpPulse] = useState<ExecutiveErpPulseData | null>(null);
+  const [erpPulseLoading, setErpPulseLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const loadErpPulse = useCallback(
+    async (silent = false) => {
+      if (!idToken) return;
+      if (!silent) setErpPulseLoading(true);
+      try {
+        const freshToken = (await getFreshIdToken()) || idToken;
+        if (!freshToken) return;
+        const data = await fetchApiJson<ExecutiveErpPulseData>('/api/erp/executive-pulse', {
+          headers: { Authorization: `Bearer ${freshToken}` },
+        });
+        setErpPulse(data);
+      } catch {
+        // Silently degrade if ERP is not connected or user lacks ERP view access
+      } finally {
+        if (!silent) setErpPulseLoading(false);
+      }
+    },
+    [idToken]
+  );
+
+  useEffect(() => {
+    void loadErpPulse(false);
+  }, [loadErpPulse]);
 
   // Slideshow Deck Mode state
   const [deckIndex, setDeckIndex] = useState<number | null>(null);
@@ -233,9 +282,39 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const handleRefreshClick = async () => {
     setRefreshing(true);
     try {
-      await onRefresh();
+      await Promise.all([onRefresh(), loadErpPulse(true)]);
+      onRefreshPending?.();
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportExecutiveManagementPdf({
+        preparedBy: user.displayName || user.email || 'Manajemen',
+        roleLabel: translatedRole,
+        divisionName: user.divisionName || t('common.general'),
+        erpPulse,
+        pendingSummary,
+        workspaceStats: {
+          approvedSops: approvedSopsCount,
+          totalSops: sops.length,
+          totalAssets: assets.length,
+          urgentMaintenance: urgentMaintenanceCount,
+          scheduledMeetings: scheduledMeetingsCount,
+          pinnedChartsCount: pinnedCharts.length,
+        },
+        recentSops: recentSops.map((s) => ({
+          docNumber: s.docNumber,
+          title: s.title,
+          divisionName: s.divisionName || '-',
+          status: s.status,
+        })),
+      });
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -343,6 +422,21 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
           >
             <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--accent-text)]" />
             <span>{t('dashboard.createChartAi')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={exportingPdf}
+            title={tr(
+              'Unduh paket ringkasan rapat manajemen dalam format PDF',
+              'Download executive meeting summary pack as PDF',
+              '経営会議向けサマリーパックをPDFでダウンロード'
+            )}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border-strong)] dark:border-[var(--border)] hover:bg-[var(--surface-2)] hover:border-[var(--accent)] disabled:opacity-50 rounded-lg active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileDown className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+            <span>{tr('Unduh Laporan PDF', 'Export PDF Pack', 'PDFレポート')}</span>
           </button>
 
           <button
@@ -458,6 +552,184 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Live Executive ERP Pulse — 4-column compact operational snapshot */}
+      {(erpPulseLoading || (erpPulse?.connected && (erpPulse.sales || erpPulse.purchasing || erpPulse.stock))) && (
+        <section className="rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-2)]/45">
+            <div className="flex items-center gap-2 min-w-0">
+              <TrendingUp className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+              <h2 className="font-display text-[13px] font-semibold text-[var(--text)] truncate">
+                {tr('Ringkasan ERP Live', 'Live ERP Executive Pulse', 'ERPライブサマリー')}
+              </h2>
+              {erpPulse?.periodLabel && (
+                <span className="text-[11px] font-mono text-[var(--text-muted)] hidden sm:inline">
+                  · {erpPulse.periodLabel}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateView?.('erp-stock')}
+              className="text-xs font-semibold text-[var(--accent-text)] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
+            >
+              {tr('Buka ERP Live', 'Open ERP Live', 'ERPを開く')}
+            </button>
+          </div>
+
+          {erpPulseLoading && !erpPulse ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-[var(--border)]">
+              {[0, 1, 2, 3].map((idx) => (
+                <div key={idx} className="p-4 space-y-2.5">
+                  <div className="h-3 w-24 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+                  <div className="h-6 w-32 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+                  <div className="h-3 w-28 rounded bg-[var(--surface-3)] dark:bg-[var(--surface-2)] animate-pulse" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-4">
+              {/* ERP KPI 1: Active Revenue */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateErpModule) onNavigateErpModule('sales');
+                  else onNavigateView?.('erp-stock');
+                }}
+                className="group text-left p-4 flex flex-col justify-between gap-2.5 border-r border-b lg:border-b-0 border-[var(--border)] hover:bg-[var(--surface-2)]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+                    {tr('Omzet Penjualan', 'Sales Revenue', '売上高')}
+                  </span>
+                  <TrendingUp className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                </div>
+                <div>
+                  <p className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-[var(--text)] leading-tight truncate">
+                    {erpPulse?.sales ? fmtCompactIdr(erpPulse.sales.revenue) : '—'}
+                  </p>
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                    <span className="truncate font-mono tabular-nums">
+                      {erpPulse?.sales
+                        ? `${formatNumber(erpPulse.sales.invoiceCount)} ${tr('faktur', 'inv', '件')} · ${erpPulse.sales.collectionRatePct.toFixed(1)}%`
+                        : tr('Akses dibatasi', 'Restricted', '制限あり')}
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                  </div>
+                </div>
+              </button>
+
+              {/* ERP KPI 2: Overdue AR */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateErpModule) onNavigateErpModule('sales');
+                  else onNavigateView?.('erp-stock');
+                }}
+                className="group text-left p-4 flex flex-col justify-between gap-2.5 border-b lg:border-b-0 lg:border-r border-[var(--border)] hover:bg-[var(--surface-2)]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+                    {tr('Piutang Overdue (AR)', 'Overdue AR', '期限超過売掛')}
+                  </span>
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      (erpPulse?.sales?.overdueAmount || 0) > 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-[var(--text-subtle)]'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <p
+                    className={`font-mono tabular-nums text-lg sm:text-xl font-semibold leading-tight truncate ${
+                      (erpPulse?.sales?.overdueAmount || 0) > 0
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : 'text-[var(--text)]'
+                    }`}
+                  >
+                    {erpPulse?.sales ? fmtCompactIdr(erpPulse.sales.overdueAmount) : '—'}
+                  </p>
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                    <span className="truncate font-mono tabular-nums">
+                      {erpPulse?.sales
+                        ? `${formatNumber(erpPulse.sales.overdueCount)} ${tr('jatuh tempo', 'overdue', '件')} · AR ${fmtCompactIdr(erpPulse.sales.receivable)}`
+                        : tr('Akses dibatasi', 'Restricted', '制限あり')}
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                  </div>
+                </div>
+              </button>
+
+              {/* ERP KPI 3: Accounts Payable & Due */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateErpModule) onNavigateErpModule('purchasing');
+                  else onNavigateView?.('erp-stock');
+                }}
+                className="group text-left p-4 flex flex-col justify-between gap-2.5 border-r border-[var(--border)] hover:bg-[var(--surface-2)]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+                    {tr('Hutang Usaha (AP)', 'Accounts Payable', '買掛金残高')}
+                  </span>
+                  <Wallet className="w-3.5 h-3.5 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                </div>
+                <div>
+                  <p className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-[var(--text)] leading-tight truncate">
+                    {erpPulse?.purchasing ? fmtCompactIdr(erpPulse.purchasing.apTotal) : '—'}
+                  </p>
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px]">
+                    <span
+                      className={`truncate font-mono tabular-nums ${
+                        (erpPulse?.purchasing?.apOverdueCount || 0) > 0
+                          ? 'text-amber-700 dark:text-amber-400 font-medium'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {erpPulse?.purchasing
+                        ? `${tr('Overdue', 'Due', '超過')}: ${fmtCompactIdr(erpPulse.purchasing.apOverdueAmount)} (${formatNumber(erpPulse.purchasing.apOverdueCount)})`
+                        : tr('Akses dibatasi', 'Restricted', '制限あり')}
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                  </div>
+                </div>
+              </button>
+
+              {/* ERP KPI 4: Active Stock in Physical Warehouses */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateErpModule) onNavigateErpModule('stock');
+                  else onNavigateView?.('erp-stock');
+                }}
+                className="group text-left p-4 flex flex-col justify-between gap-2.5 hover:bg-[var(--surface-2)]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--text-muted)] truncate">
+                    {tr('Stok Aktif Gudang', 'Active Stock SKUs', '有効在庫SKU')}
+                  </span>
+                  <Package className="w-3.5 h-3.5 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                </div>
+                <div>
+                  <p className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-[var(--text)] leading-tight truncate">
+                    {erpPulse?.stock ? `${formatNumber(erpPulse.stock.totalActiveSkus)} SKU` : '—'}
+                  </p>
+                  <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                    <span className="truncate font-mono tabular-nums">
+                      {erpPulse?.stock
+                        ? `Qty ${formatNumber(Math.round(erpPulse.stock.totalQty))} · ${tr('Kosong', 'Zero', 'ゼロ')} ${formatNumber(erpPulse.stock.zeroStockCount)}`
+                        : tr('Akses dibatasi', 'Restricted', '制限あり')}
+                    </span>
+                    <ArrowUpRight className="w-3 h-3 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Action Needed ("Perlu Tindakan") — Pending ERP Transactions grouped by module */}
       {onSelectPendingRule && (

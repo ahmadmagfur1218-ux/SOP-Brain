@@ -1304,33 +1304,36 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
     );
 
     try {
-      const visualCatalog: SopVisualCatalogEntry[] = sops.map((sop) => ({
-        sopId: sop.id,
-        docNumber: sop.docNumber,
-        title: sop.title,
-        sectionsWithImages: (sop.sections || [])
-          .filter((s) => (s.images || []).length > 0)
-          .map((s) => ({
-            order: s.order,
-            title: s.title,
-            captions: (s.images || []).map((im) => im.caption || s.title),
-            ocrKeywords: (s.images || [])
-              .map((im) => (im.ocrText || '').trim())
-              .filter(Boolean),
-          })),
-        sectionsWithoutImages: (sop.sections || [])
-          .filter((s) => !(s.images || []).length)
-          .map((s) => ({
-            order: s.order,
-            title: s.title,
-          })),
-        pdfFigures: (sop.attachments || []).flatMap((a) =>
-          (a.visualPages || []).map((vp) => ({
-            pageNumber: vp.pageNumber,
-            caption: vp.caption,
+      const needsVisualPayload = isVisualRequest(questionText) || isDiagramRequest(questionText);
+      const visualCatalog: SopVisualCatalogEntry[] = needsVisualPayload
+        ? sops.map((sop) => ({
+            sopId: sop.id,
+            docNumber: sop.docNumber,
+            title: sop.title,
+            sectionsWithImages: (sop.sections || [])
+              .filter((s) => (s.images || []).length > 0)
+              .map((s) => ({
+                order: s.order,
+                title: s.title,
+                captions: (s.images || []).map((im) => im.caption || s.title),
+                ocrKeywords: (s.images || [])
+                  .map((im) => (im.ocrText || '').trim())
+                  .filter(Boolean),
+              })),
+            sectionsWithoutImages: (sop.sections || [])
+              .filter((s) => !(s.images || []).length)
+              .map((s) => ({
+                order: s.order,
+                title: s.title,
+              })),
+            pdfFigures: (sop.attachments || []).flatMap((a) =>
+              (a.visualPages || []).map((vp) => ({
+                pageNumber: vp.pageNumber,
+                caption: vp.caption,
+              }))
+            ),
           }))
-        ),
-      }));
+        : [];
 
       const freshToken = await getFreshIdToken(idToken);
       const ragData = await streamApiSse<{
@@ -1356,9 +1359,9 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
           },
           body: JSON.stringify({
             question: questionText,
-            history: [...priorMessages, optimisticUserMsg].slice(-8).map((m) => ({
+            history: [...priorMessages, optimisticUserMsg].slice(-6).map((m) => ({
               role: m.role,
-              content: m.content,
+              content: m.content.slice(0, 800),
             })),
             divisions,
             visualCatalog,
@@ -2227,7 +2230,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
   ];
 
   return (
-    <div className="h-[calc(100dvh-3.5rem-3.75rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-4rem)] flex flex-col lg:flex-row bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex-1 min-h-0 h-full overflow-hidden flex flex-col lg:flex-row bg-[var(--bg)] text-[var(--text)]">
       {/* Left Conversation History (Matches Global Page Canvas) */}
       <aside className="lg:w-72 border-b lg:border-b-0 lg:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col shrink-0">
         <div className="px-3.5 py-2 lg:p-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
@@ -2470,7 +2473,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
       </aside>
 
       {/* Main Chat Canvas (ChatGPT Minimalist Conversational Flow) */}
-      <section className="flex-1 flex flex-col min-w-0 bg-[var(--surface)] dark:bg-[var(--bg)]">
+      <section className="flex-1 min-h-0 overflow-hidden flex flex-col min-w-0 bg-[var(--surface)] dark:bg-[var(--bg)]">
         {/* Subtle Format Toggle Strip */}
         <div className="bg-[var(--surface)] dark:bg-[var(--bg)] border-b border-[var(--border)]/70 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
@@ -2504,7 +2507,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 pt-6 pb-8">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-8 pt-6 pb-8">
           <div className="max-w-[760px] mx-auto space-y-8">
             {messages.length === 0 ? (
               <div className="pt-4 sm:pt-8 space-y-8">
@@ -3572,7 +3575,7 @@ export const ChatQaView: React.FC<ChatQaViewProps> = ({
         </div>
 
         {/* ChatGPT-Style Floating Rounded Composer */}
-        <div className="bg-[var(--surface)] dark:bg-[var(--bg)] px-3 sm:px-6 pt-2 pb-3 lg:pb-4 border-t border-[var(--border)]/60 lg:border-t-0 shrink-0">
+        <div className="relative z-10 bg-[var(--surface)] dark:bg-[var(--bg)] px-3 sm:px-6 pt-2 pb-2.5 lg:pb-4 border-t border-[var(--border)]/70 lg:border-t-0 shrink-0">
           <form
             onSubmit={(e) => {
               e.preventDefault();

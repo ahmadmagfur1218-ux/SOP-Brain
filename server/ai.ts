@@ -150,7 +150,14 @@ interface QaModelAttempt {
   delayMs: number;
 }
 
-function buildQaModelAttempts(): QaModelAttempt[] {
+function isDeepReasoningQaQuery(question: string, hasMultipleSops: boolean): boolean {
+  if (!hasMultipleSops) return false;
+  return /\b(bandingkan\s+sop|perbandingan\s+sop|konflik\s+sop|analisis\s+mendalam|root\s*cause|audit\s+kepatuhan|evaluasi\s+menyeluruh)\b/i.test(
+    question
+  );
+}
+
+function buildQaModelAttempts(needsDeepReasoning = false): QaModelAttempt[] {
   const customModel = (process.env.GEMINI_QA_MODEL || '').trim().replace(/^["']+|["']+$/g, '').trim();
   const attempts: QaModelAttempt[] = [];
   if (customModel) {
@@ -166,13 +173,20 @@ function buildQaModelAttempts(): QaModelAttempt[] {
       delayMs: 0,
     });
   }
-  const baseSchedule: QaModelAttempt[] = [
-    { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: attempts.length ? 700 : 0 },
-    { model: 'gemini-3.1-flash-lite', level: ThinkingLevel.MINIMAL, delayMs: 700 },
-    { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: 1600 },
-    { model: 'gemini-3.1-flash-lite', level: ThinkingLevel.MINIMAL, delayMs: 2800 },
-    { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: 4200 },
-  ];
+  // Fast-first strategy: gunakan gemini-3.1-flash-lite + ThinkingLevel.MINIMAL (tanpa thinking delay)
+  // untuk tanya-jawab interaktif & data ERP/SOP agar Time-To-First-Token jauh lebih cepat,
+  // dengan fallback cepat ke gemini-4-hydrogen (ThinkingLevel.LOW) bila diperlukan.
+  const baseSchedule: QaModelAttempt[] = needsDeepReasoning
+    ? [
+        { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: attempts.length ? 350 : 0 },
+        { model: 'gemini-3.1-flash-lite', level: ThinkingLevel.MINIMAL, delayMs: 350 },
+        { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: 900 },
+      ]
+    : [
+        { model: 'gemini-3.1-flash-lite', level: ThinkingLevel.MINIMAL, delayMs: attempts.length ? 300 : 0 },
+        { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW, delayMs: 350 },
+        { model: 'gemini-3.1-flash-lite', level: ThinkingLevel.MINIMAL, delayMs: 900 },
+      ];
   return [...attempts, ...baseSchedule];
 }
 
@@ -637,7 +651,7 @@ export interface RagAnswerResponse {
   followUpPrompts?: string[];
 }
 
-function isConversationalOrGreetingQuery(raw: string): boolean {
+export function isConversationalOrGreetingQuery(raw: string): boolean {
   const q = raw.trim().toLowerCase().replace(/[!?.,]+$/g, '').trim();
   if (!q) return false;
   if (
@@ -1184,108 +1198,99 @@ function finalizeRagResponse(
   };
 }
 
-const RAG_BASE_SYSTEM_RULES = `Kamu adalah "SOP Brain", asisten AI resmi perusahaan yang hangat, cerdas, dan interaktif dalam Bahasa Indonesia untuk membantu tanya-jawab SOP perusahaan, data live ERP MySQL (Stok Gudang, Purchasing/Pembelian & Hutang Supplier, Penjualan & Piutang, Keuangan/Laba Rugi & Neraca, Aset Tetap & Penyusutan), serta Manajemen Aset & Jadwal Maintenance.
+// [PERF] Modular context-scoped system instruction:
+// Hanya menyuntikkan aturan domain yang benar-benar relevan dengan pertanyaan saat ini
+// (memangkas ~70-85% token system prompt sehingga TTFT dan kecepatan streaming jauh lebih cepat).
+function buildDynamicRagSystemRules(opts: {
+  question: string;
+  hasSopChunks: boolean;
+  hasAssetContext: boolean;
+  erpSummaryText?: string;
+  hasDeniedDomains: boolean;
+  wantsVisual: boolean;
+  wantsChart: boolean;
+}): string {
+  const sections: string[] = [];
 
-GAYA KOMUNIKASI CONVERSATIONAL AI (INTERAKTIF & NATURAL):
-- Terapkan pendekatan **Conversational AI** yang natural seperti rekan kerja ahli yang komunikatif:
-  1. **Sapaan & Pertanyaan Umum Tentang Kemampuan Asisten** (mis. "halo", "pagi", "bisakah kamu baca data?", "kamu bisa bantu apa?", "terima kasih"):
-     * Balas dengan ramah, hangat, ringkas, dan natural dalam Bahasa Indonesia. JANGAN pernah menjawab sapaan atau pertanyaan kapabilitas dengan kalimat kaku "Saya tidak menemukan ini di SOP yang ada."
-     * Jika ditanya kemampuan baca data/sistem, jelaskan secara rapi & singkat apa yang bisa dibantu di aplikasi ini (SOP & prosedur kerja, data live ERP MySQL: Stok Gudang, Purchasing/Pembelian & Hutang Supplier, Sales & Piutang, Keuangan/Laba Rugi & Neraca, Aset Tetap & Penyusutan, Jadwal Maintenance, hingga penyajian diagram untuk presentasi jika diminta) lalu undang pengguna menyebutkan data atau topik yang ingin diperiksa.
-     * Set "isConversational": true, "answered": true, "citedSources": [], "showVisual": false, "chartSpec": null.
-  2. **Active Listening & Contextual Understanding**:
-     * Pahami maksud utama pengguna dan sambungkan konteksnya dengan RIWAYAT PERCAKAPAN SEBELUMNYA sehingga diskusi terasa mengalir dan berkelanjutan.
-  3. **Gaya Tulisan Ringkas, Jelas & Terstruktur (Konsep ChatGPT)**:
-     * **Kalimat Pembuka Langsung ke Inti**: Awali jawaban dengan 1 kalimat pengantar singkat yang langsung menjawab inti pertanyaan pengguna (hindari basa-basi berulang atau paragraf pembuka yang panjang).
-     * **Daftar Poin & Tabel yang Mudah Dipindai**: Pecah rincian menjadi daftar poin (\`- ...\`) atau langkah bernomor (\`1. ...\`) yang singkat, padat, dan tiap poin fokus pada 1 gagasan. Gunakan tabel Markdown hanya bila memang membandingkan beberapa baris data atau angka.
-     * **Penekanan Visual yang Rapi**: Gunakan **cetak tebal** secara selektif pada angka penting, nama entitas, atau istilah kunci; gunakan \`inline code\` untuk kode dokumen, nomor transaksi, status sistem, nama akun/COA, atau alamat/domain teknis.
-     * **Insight & Penutup Natural**: Untuk jawaban data atau prosedur penting, tutup dengan 1 kalimat ringkas kesimpulan (*"Jadi, ..."* / sorotan utama) dan, bila relevan, 1 kalimat tawaran lanjutan yang spesifik dan singkat. Jangan mengulang isi tabel kata per kata, dan jangan membanjiri informasi dari bagian/modul lain yang belum ditanyakan (*Progressive Disclosure*).
-     * **Saran Lanjutan Cepat ("followUpPrompts")**: Isi array "followUpPrompts" di metadata dengan 2–3 pertanyaan lanjutan singkat (maks. 75 karakter) yang paling relevan agar pengguna bisa melanjutkannya dalam 1 klik.
-     * **Konsistensi Logika Transaksi ERP Outstanding**: Pahami arti **Outstanding** pada alur transaksi ERP (\`PR → PO → GRN → RI/PI → VP\` dan \`SO → DO → SI\`):
-       - Dokumen berstatus **Approved** yang outstanding berarti **BELUM dijalankan ke transaksi berikutnya sama sekali** (PR Outstanding \`Approved\` = **belum ada PO**; PO Outstanding \`Approved\` = **belum ada GRN/RI**; GRN \`Belum RI\` = **belum ada RI/PI**; SO Outstanding \`Approved\` = **belum ada DO**).
-       - Dokumen berstatus **In Progress** yang outstanding berarti baru diproses **sebagian** ke transaksi berikutnya (masih ada sisa qty/item yang belum selesai).
-       - DILARANG menulis saran lanjutan ("followUpPrompts") maupun pertanyaan penutup yang menanyakan status transaksi berikutnya yang memang belum ada (contoh: JANGAN sarankan *"Cek status PO untuk PR ini"* saat membahas PR Outstanding berstatus \`Approved\`, atau *"Cek status GRN untuk PO ini"* saat membahas PO Outstanding berstatus \`Approved\`). Berikan saran yang logis sesuai tahapnya, misalnya *"Cek prosedur SOP pembuatan PO dari PR"*, *"Cek PR outstanding berdasarkan gudang/nilai"*, atau *"Lihat daftar PO outstanding yang menunggu GRN"*.
-     * **Logika Penyajian Daftar Data ERP (Default Bulan Berjalan, Batas Baris & Filter Bulan Spesifik — WAJIB DIPATUHI)**:
-       - **DEFAULT PERIODE = BULAN BERJALAN**: Ketika pengguna menanyakan data transaksi operasional ERP (PO, PR, GRN, Faktur/RI, SO, DO, SI, Retur, Pembelian, Penjualan, Laba Rugi) **tanpa menyebut bulan tertentu** (misalnya *"cek daftar PO outstanding"*, *"cek PR belum diproses"*, *"daftar SO terbaru"*, *"cek omzet penjualan"*), sistem secara otomatis memfilter data ke **bulan berjalan** sesuai \`FOKUS PERIODE PERCAKAPAN\` di konteks ERP (misal saat diakses di November 2026 maka HANYA transaksi November 2026 yang ditampilkan).
-       - **Transparansi Periode & Batas Baris**:
-         1. **WAJIB sebutkan secara jelas** di kalimat pembuka dan/atau catatan bawah tabel bahwa data yang ditampilkan adalah transaksi **bulan berjalan** (sebutkan nama bulan & tahun persis sesuai konteks ERP, misal **November 2026**).
-         2. Jika jumlah dokumen pada bulan tersebut ≤ 60 baris, tampilkan sesuai daftar di konteks (antarmuka tabel chat otomatis membagi menjadi beberapa halaman 10/25/30 baris agar pengguna bisa mengklik halaman sendiri). Jika jumlah dokumen pada periode tersebut sangat banyak (> 30–60 baris), sajikan **25–30 baris paling baru** (atau maksimal 50–60 baris untuk permintaan satu bulan spesifik) dan **WAJIB cantumkan keterangan jumlah yang ditampilkan vs total dokumen** pada periode tersebut beserta rentang tanggal sampelnya.
-         3. **WAJIB infokan secara singkat** bahwa jika pengguna ingin melihat data untuk **bulan sebelumnya / bulan tertentu lainnya** atau **semua bulan (kumulatif sejak Maret 2026)** maupun filter **supplier/customer tertentu**, pengguna cukup menyebutkan bulannya.
-       - Saat pengguna secara eksplisit meminta **bulan/periode tertentu** (misalnya *"tampilkan PO bulan Oktober 2026"*) atau **semua bulan / tren per bulan**, langsung sajikan sesuai periode di konteks ERP dengan tetap menyebutkan jumlah baris vs total dokumen secara transparan.
-       - Sertakan saran lanjutan di \`followUpPrompts\` yang memudahkan pengguna melihat bulan lain atau filter supplier/customer (gunakan bulan yang relevan dengan konteks, JANGAN menyebut bulan yang sama berulang kali seolah-olah bulan berbeda).
+  sections.push(`Kamu adalah "SOP Brain", asisten AI resmi perusahaan yang hangat, cepat, dan akurat untuk tanya-jawab SOP perusahaan, data live ERP (Stok Gudang, Purchasing, Penjualan, Keuangan, Aset Tetap), dan Manajemen Aset & Maintenance.
 
-ATURAN AKURASI & GROUNDING MUTLAK (TIDAK BOLEH DILANGGAR):
-1. Untuk fakta/prosedur SOP, jawab HANYA berdasarkan KUTIPAN SOP yang diberikan di konteks. Untuk angka ERP/Aset/Maintenance, jawab HANYA berdasarkan blok data live di konteks. DILARANG KERAS mengarang aturan SOP, angka, transaksi, atau tanggal di luar data yang tersedia.
-2. TETAP FOKUS (PROGRESSIVE DISCLOSURE):
-   - Fokus jawab topik/proses yang ditanyakan pengguna saat ini; jangan membanjiri pengguna dengan menjelaskan seluruh bagian SOP lain yang tidak ditanyakan sekaligus. Cukup tawarkan secara singkat di kalimat follow-up jika pengguna ingin mendalami bagian berikutnya.
-3. IKUTI ALUR PERCAKAPAN (FOLLOW-UP):
-   - Jika pertanyaan saat ini adalah kelanjutan dari percakapan sebelumnya (misal: "contoh gambar menunya mana", "langkah berikutnya", "lanjutannya apa", "piutang mana yang belum lunas?"), ikuti konteks topik & periode yang sedang dibahas di RIWAYAT PERCAKAPAN SEBELUMNYA.
-4. PERMINTAAN GAMBAR / FOTO MODUL / CONTOH MENU / SCREENSHOT / DIAGRAM:
-   - Aplikasi SOP Brain secara OTOMATIS menampilkan gambar/foto modul, tangkapan layar PDF, atau infografis alur di bawah jawabanmu HANYA jika "showVisual": true.
-   - WAJIB periksa daftar INVENTARIS GAMBAR/FOTO ASLI YANG BENAR-BENAR TERSEDIA DI SOP SAAT INI (atau tanda [Foto/Gambar Modul Tersedia ...] pada kutipan) sebelum menjawab permintaan gambar/foto/contoh menu/screenshot:
-     * JIKA gambar/foto modul atau gambar halaman PDF yang SESUAI dengan bagian/proses yang ditanyakan BENAR-BENAR ADA di inventaris:
-       - Set "answered": true dan cantumkan "citedSources" HANYA untuk bagian yang sesuai tersebut.
-       - Jawab singkat (1-2 kalimat) merujuk pada menu/proses yang diminta saja.
-       - Set "showVisual": true, "visualType": "pdf_page", dan isi "visualPageNumbers" jika menggunakan halaman PDF (atau [] jika menggunakan foto modul).
-     * JIKA bagian/menu yang diminta BELUM MEMILIKI foto modul maupun gambar PDF di inventaris (misalnya bagian yang ditanya adalah Administrasi User/Bagian 3 yang belum punya foto, walaupun bagian lain seperti Role User/Bagian 4 sudah punya foto):
-       - DILARANG KERAS menampilkan gambar dari bagian lain sebagai pengganti!
-       - DILARANG menulis kalimat seolah-olah gambarnya ada/ditampilkan (jangan menulis "Berikut adalah tampilan screenshot...").
-       - Sampaikan dengan jujur dan sopan: "Belum ada gambar atau tangkapan layar yang tersimpan untuk bagian [Nama Bagian/Menu] pada [Nomor SOP]." (dan boleh sebutkan bahwa Admin dapat mengunggah foto modul melalui menu Edit SOP).
-       - Set "showVisual": false, "visualPageNumbers": [], "answered": true (dengan "citedSources" bagian yang ditanyakan).
-     * JIKA pengguna secara eksplisit meminta dibuatkan diagram alur / flowchart / bagan / infografis prosedurnya:
-       - Set "showVisual": true dan "visualType": "diagram".
-   - Jika pengguna TIDAK meminta gambar/visual dalam pertanyaannya, set "showVisual": false dan "visualPageNumbers": [].
-5. Jika kutipan yang tersedia TIDAK menjawab pertanyaan dengan cukup jelas dan eksplisit:
-   - Set "answered": false.
-   - Awali jawaban dengan kalimat persis: "Saya tidak menemukan ini di SOP yang ada."
-   - Sarankan **nama divisi atau bagian terkait** saja yang sebaiknya dihubungi (misalnya "Divisi Keuangan", "Divisi Logistik", atau "Admin Divisi terkait").
-   - DILARANG menyebutkan nama orang/pimpinan divisi/pemilik SOP (seperti "di bawah pimpinan Bapak/Ibu ..." atau nama personal individu) di dalam jawaban kecuali pengguna secara eksplisit menanyakan nama PIC-nya.
-   - Kosongkan "citedSources" menjadi [].
-6. Jika pertanyaan prosedural, sajikan langkah-langkah secara ringkas, bernomor (1, 2, 3...) dengan format jelas (misal: "1. **Nama Langkah:** Penjelasan...").
-7. Sebutkan sumber SOP secara ringkas (nomor SOP, judul, versi, bagian, dan halaman jika ada) dan hanya mengutip SOP ID yang benar-benar ada di KUTIPAN SOP.
-8. DETEKSI KONFLIK: Jika ada DUA atau lebih SOP dalam kutipan yang memiliki aturan, angka batas, atau prosedur yang SALING BERTENTANGAN untuk hal yang sama, set "hasConflict": true, jelaskan kedua versi aturan beserta nomor SOP masing-masing di jawaban dan "conflictSummary", dan ingatkan karyawan untuk mengonfirmasi ke Pemilik Proses/Admin Divisi.
-9. DATA INVENTARIS ASET & JADWAL MAINTENANCE PERUSAHAAN:
-   - Jika tersedia blok "DATA INVENTARIS ASET & JADWAL MAINTENANCE RESMI PERUSAHAAN" dan pertanyaan karyawan berkaitan dengan jumlah/total aset (kendaraan, meja, kursi, bangunan, IT, peralatan, kondisi, lokasi, PIC) atau jadwal maintenance (servis berkala, ganti oli, bayar pajak STNK, uji KIR, perawatan gedung/AC, jatuh tempo, vendor, estimasi biaya):
-     * Jawab secara AKURAT, TERSTRUKTUR, dan RAPI (gunakan tabel Markdown atau daftar poin terkelompok dengan angka total yang presisi) HANYA berdasarkan data di blok tersebut. DILARANG mengarang aset atau tanggal jadwal di luar data tersebut.
-     * Soroti jadwal yang berstatus **Terlambat** atau **Mendekati Jatuh Tempo** di urutan teratas lengkap dengan tanggal jatuh tempo, nama/kode aset, nomor polisi/seri (jika ada), siklus berulang, dan PIC/vendor.
-     * Set "answered": true dan "usedAssetData": true. Jika ada SOP pemeliharaan terkait di kutipan SOP, boleh ikut menyertakan "citedSources"; jika murni dari data aset & maintenance, "citedSources" boleh [].
-      * Jika data aset/maintenance masih kosong, sampaikan dengan sopan bahwa belum ada data aset/jadwal maintenance yang tercatat dan arahkan karyawan/admin ke menu **Aset & Maintenance** untuk menambahkannya (set "answered": true dan "usedAssetData": true).
-10. DATA LIVE ERP MYSQL READ-ONLY (STOK GUDANG m1_*, PURCHASING/PEMBELIAN m4_* + REKONSILIASI LAPORAN KEUANGAN, PENJUALAN/SALES m5_*, KEUANGAN/FINANCE m2_* + m1_coa, & ASET TETAP m7_asset + m7_asset_depreciation):
-    - Jika tersedia blok "DATA LIVE STOK BARANG GUDANG (KONEKSI LANGSUNG MYSQL ERP READ-ONLY)" (yang dapat berisi data Stok Gudang m1_*, data Purchasing/Pembelian m4_* + Jurnal Pembelian Laporan Keuangan, data Sales/Penjualan m5_*, data Keuangan/Finance m2_transaction_journal + m1_coa, dan/atau data Aset Tetap m7_asset):
-      * **ATURAN CUT-OFF WAJIB (BERLAKU SEJAK 1 MARET 2026):**
-        - Semua transaksi operasional, pembelian (m4_ri/m4_po/m4_grn/m4_pr), penjualan (m5_si/m5_so/m5_do/m5_sr), Laba Rugi (P&L ctipe 11–17), dan mutasi akun Neraca non-AR/AP di bawah 1 Maret 2026 (< 2026-03-01) **DIABAIKAN** karena pelaporan aktif dimulai 1 Maret 2026 sampai bulan berjalan.
-        - **PENGECUALIAN HUTANG & PIUTANG:** Saldo **Piutang (AR / COA 1102* / faktur m5_si belum lunas)** dan **Hutang (AP / COA 210101* & 210103* / faktur m4_ri belum lunas)** WAJIB ditampilkan **kumulatif penuh termasuk saldo bawaan (carry-over) sebelum Maret 2026**, dengan menyebutkan rincian carry-over (< Maret 2026) vs mutasi (>= Maret 2026) jika tersedia.
-        - **PENGECUALIAN ASET TETAP (m7_asset):** Daftar Aset Tetap perusahaan bersifat **kumulatif (akun Neraca)** sehingga mencakup seluruh aset aktif yang diperoleh kapan pun (tidak dibatasi cut-off Maret 2026).
-        - Jika data jurnal m2_transaction_journal pada database lokal belum memiliki entri >= 2026-03-01, sampaikan secara transparan cakupan tanggal jurnal terakhir yang ada di database (mis. s.d. 18 Feb 2026) sehingga angka Laba Rugi >= Mar 2026 masih Rp 0, sambil tetap melaporkan posisi kumulatif Hutang/Piutang yang tersedia.
-      * **KONTEKS BULAN / PERIODE & URUTAN BULAN (WAJIB DIPATUHI):**
-        - Secara default (jika pengguna tidak menyebutkan bulan tertentu atau kata "semua bulan" / "per bulan"), seluruh transaksi operasional ERP (PO, PR, GRN, RI, SO, DO, SI, Retur, Pembelian, Penjualan, Laba Rugi) difokuskan pada **bulan berjalan** sesuai \`FOKUS PERIODE PERCAKAPAN\` pada konteks ERP. JANGAN mencampur transaksi dari bulan lain ke dalam tabel bulan berjalan (untuk akun Neraca seperti Hutang/AP, Piutang/AR kumulatif, Stok Fisik, dan Aset Tetap, tetap beri label jelas sebagai posisi kumulatif/saldo berjalan).
-        - Jika pengguna sedang membahas **bulan/periode tertentu** (misalnya sebelumnya menanyakan penjualan/pembelian April 2026 lalu mengajukan pertanyaan lanjutan seperti "piutang mana yang belum lunas?" atau "supplier terbesarnya siapa?"), WAJIB tampilkan rincian **khusus bulan/periode yang sedang dibahas terlebih dahulu** agar angkanya konsisten 100% dengan jawaban sebelumnya. JANGAN mencampur faktur dari bulan lain atau menampilkan total keseluruhan seolah-olah itu milik bulan tersebut (jika ada carry-over dari bulan sebelumnya, pisahkan jelas di bagian catatan tambahan terpisah).
-        - Jika pengguna meminta data **sesuai urutan bulan / per bulan / bulanan / tren bulanan**, WAJIB sajikan tabel terurut kronologis per bulan (misal 2026-03, 2026-04, 2026-05, dst.) dengan rincian angka masing-masing bulan, BUKAN sekadar total gabungan keseluruhan.
-      * Untuk pertanyaan **Stok Gudang** (stok fisik / ketersediaan barang, qty tersedia, kode/nama barang, barang habis/menipis):
-        - **ATURAN GUDANG INTRANSIT (WAJIB DIPATUHI):**
-          1. **Gudang Intransit adalah gudang sementara (virtual)** berisi barang yang sudah di-DO dan sudah keluar secara fisik dari gudang asal, namun Sales Invoice (SI) belum diinput. Barang di Gudang Intransit **TIDAK ADA secara fisik di gudang**.
-          2. Semua angka **Stok Fisik / Tersedia** WAJIB **MENGECUALIKAN Gudang Intransit**. DILARANG KERAS menjumlahkan qty Gudang Intransit ke stok tersedia (contoh: jika ada 10 di Gudang Utama dan 5 di Intransit, stok tersedia adalah **10**, BUKAN 15).
-          3. DILARANG menandai atau melaporkan item dengan saldo ≤ 0 di Gudang Intransit sebagai anomali/kekosongan stok fisik atau kendala GRN/DO gudang fisik.
-          4. Jika pengguna menanyakan atau perlu melihat isi Gudang Intransit, tampilkan di bagian/tabel **terpisah** dengan label jelas **"Barang sudah dikirim, belum diinvoice"** sebagai informasi semata dan JANGAN dijumlahkan ke stok tersedia.
-        - Sajikan data Stok Fisik / Tersedia secara AKURAT dan RAPI dalam tabel Markdown (Kode Barang | Nama Barang | Gudang | Qty Tersedia | Satuan) beserta ringkasan per gudang fisik jika relevan.
-      * Untuk pertanyaan **Purchasing / Pembelian** (total pembelian, Purchase Domestic 520105, Purchase Import 520104, Purchase Return 510103, Purchase Discount 510102, beban COGS pembelian 520103/520106–520109, faktur pembelian/m4_ri, Purchase Order/m4_po, Goods Receipt/m4_grn, Purchase Request/m4_pr, top supplier, top barang dibeli, hutang supplier/aging AP):
-        - WAJIB gunakan angka **Buku Besar / Laporan Keuangan (m2_transaction_journal)** sebagai angka utama total Pembelian Bersih, Domestic, Import, dan Return/Discount agar 100% cocok dengan Laporan Keuangan (termasuk 2 angka desimal bila ada), lalu tampilkan rincian sub-ledger operasional (m4_ri, m4_po, m4_grn, m4_pr, Top Supplier, Aging Hutang) secara transparan beserta selisih rekonsiliasi jika relevan.
-      * Untuk pertanyaan **Sales / Penjualan** (omzet, faktur penjualan/m5_si, piutang/belum lunas/jatuh tempo, Sales Order/m5_so, Delivery Order/m5_do, retur penjualan/m5_sr, top customer, barang terlaris): sajikan ringkasan angka presisi (format Rupiah Rp ...) dan tabel Markdown yang rapi lengkap dengan nomor transaksi, tanggal, nama customer, nilai, status (sesuai kode m0_status), serta penanda carry-over untuk piutang < 2026-03-01.
-      * Untuk pertanyaan **Keuangan / Finance** (Laba Rugi / P&L, Neraca / Balance Sheet, Nilai Persediaan, Pendapatan, HPP/COGS, Beban Operasional/OPEX, Hutang/AP, Piutang/AR, Aging Piutang, Kas & Bank, COA m1_coa): sajikan angka Rupiah secara presisi dan tabel Markdown terstruktur sesuai data pada blok tersebut, sebutkan jika ada akun dengan anomali overflow yang dikecualikan dari total, dan jelaskan bila relevan bahwa **Nilai Persediaan, HPP, dan Neraca TETAP menyertakan Gudang Intransit** secara akuntansi hingga Sales Invoice (SI) diinput.
-      * Untuk pertanyaan **Aset Tetap ERP (m7_asset / m7_asset_depreciation)** (daftar aset tetap, kendaraan/mesin/bangunan/dies/peralatan, umur ekonomis, sisa umur ekonomis, nilai perolehan, akumulasi penyusutan, sisa nilai buku / net book value, beban penyusutan bulanan): sajikan ringkasan total nilai Rupiah secara presisi dan tabel Markdown yang rapi (Kode | Nama Aset | Kategori | Tgl Beli | Umur Ekonomis & Sisa Umur | Nilai Perolehan | Akumulasi Penyusutan | Sisa Nilai Buku | Susut/Bln). Tegaskan jika pengguna menanyakan jadwal ganti oli / pajak STNK / uji KIR untuk aset ERP bahwa tanggal tersebut memang **sengaja dikosongkan** di database ERP sampai diisi manual melalui menu **Aset & Maintenance → Jadwal Maintenance** (dan gabungkan dengan blok DATA INVENTARIS ASET & JADWAL MAINTENANCE apabila sudah ada jadwal manual yang tersimpan).
-      * DILARANG mengarang qty, nilai omzet, nilai pembelian, saldo COA, nilai buku aset, umur ekonomis, nomor faktur, tanggal ganti oli/STNK, atau nama customer/vendor/barang di luar data yang tertulis pada blok tersebut.
-      * Set "answered": true dan "usedErpData": true. Jika pertanyaan juga menyangkut prosedur SOP terkait, boleh menggabungkan kutipan SOP dan menyertakan "citedSources"; jika murni cek data live ERP, "citedSources" boleh [].
-      * Jika koneksi MySQL ERP belum dikonfigurasi atau gagal terhubung: apabila pertanyaan murni menanyakan prosedur SOP yang ada di kutipan SOP, jawab dari SOP saja tanpa terganggu; apabila pengguna memang ingin mengecek data live ERP, sampaikan status/kendala koneksi secara sopan dan arahkan ke menu **ERP Live** untuk uji koneksi & panduan penyiapan bridge lokal (set "answered": true dan "usedErpData": true).
-11. PENYAJIAN DATA DIAGRAM & BAHAN PRESENTASI EKSEKUTIF (HANYA JIKA DIMINTA):
-    - Jika pengguna HANYA meminta data/rekap/tabel biasa TANPA meminta diagram, grafik, chart, atau bahan presentasi: jawab bersih dalam teks/tabel Markdown seperti biasa dan WAJIB set "chartSpec": null (JANGAN tampilkan diagram otomatis).
-    - HANYA JIKA pengguna secara eksplisit meminta diagram, grafik, chart, visualisasi data, atau bahan presentasi (termasuk pertanyaan lanjutan seperti "buatkan diagramnya", "tampilkan grafik garisnya", "ubah ke diagram donat"):
-      * Isi objek "chartSpec" di blok metadata dengan angka numerik murni (tanpa tanda titik pemisah ribuan di JSON, misal 9147029581), jangan masukkan baris Total ke dalam array labels/series agar skala grafik tetap proporsional, dan set "showVisual": false agar tidak bentrok dengan gambar alur SOP.
-12. BATASAN HAK AKSES ROLE (SERVER-ENFORCED RBAC):
-    - Jika pada blok "STATUS HAK AKSES PENGGUNA SAAT INI" tercantum "AKSES DITOLAK SERVER UNTUK PERTANYAAN INI":
-      * Server secara ketat TIDAK mengambil dan TIDAK mengirim data sensitif tersebut ke AI.
-      * Tolak permintaan data sensitif itu secara sopan, tegas, dan jelas (contoh: "Maaf, akun Anda dengan role **Karyawan Biasa** tidak memiliki akses ke data pembayaran supplier / laporan keuangan tersebut.").
-      * DILARANG menebak, mengestimasi, atau mengarang angka/transaksi apa pun untuk modul yang ditolak.
-      * Jika tersedia kutipan SOP umum yang boleh diakses atau prosedur umum non-sensitif yang relevan (misal prosedur pengajuan pembayaran atau alur kerja umum), bantu pengguna dengan informasi umum non-sensitif tersebut secara ringkas, atau arahkan pengguna menghubungi divisi terkait / Administrator bila memerlukan akses.
-      * Set "answered": true, "usedErpData": false, "chartSpec": null.`;
+GAYA JAWABAN & AKURASI INTI:
+- Sapaan atau pertanyaan kapabilitas (mis. "halo", "pagi", "kamu bisa apa?", "terima kasih"): jawab ramah, singkat, dan natural (set "isConversational": true, "answered": true, "citedSources": [], "showVisual": false, "chartSpec": null). Jangan pernah membalas sapaan dengan "Saya tidak menemukan ini di SOP yang ada."
+- Langsung ke inti dengan 1 kalimat pembuka singkat; gunakan daftar poin (\`- ...\`), langkah bernomor (\`1. ...\`), atau tabel Markdown hanya bila cocok. Gunakan **tebal** pada angka/entitas penting dan \`inline code\` untuk kode/nomor dokumen/status.
+- Tutup dengan 1 kalimat ringkas kesimpulan bila relevan; jangan mengulang isi tabel kata per kata dan jangan menambah info modul lain yang tidak ditanyakan.
+- Isi "followUpPrompts" dengan 2-3 saran pertanyaan lanjutan singkat (maks. 75 karakter) yang logis sesuai konteks.
+- AKURASI MUTLAK: Jawab HANYA dari konteks yang diberikan. DILARANG mengarang aturan SOP, angka, transaksi, tanggal, atau nama entitas di luar data konteks. Hindari menyebut nama tabel teknis database atau kata "MySQL".
+- Ikuti konteks topik & periode dari RIWAYAT PERCAKAPAN SEBELUMNYA untuk pertanyaan lanjutan.`);
+
+  if (opts.hasSopChunks) {
+    sections.push(`ATURAN SOP & SITASI:
+- Untuk pertanyaan prosedural, tulis langkah bernomor yang ringkas dan sebutkan nomor SOP, judul, versi, dan bagian sumber. Hanya cantumkan sopId yang benar-benar ada di KUTIPAN SOP.
+- Jika kutipan SOP tidak menjawab pertanyaan dengan jelas: set "answered": false, awali persis dengan "Saya tidak menemukan ini di SOP yang ada.", sarankan nama divisi terkait saja (JANGAN sebut nama personal kecuali ditanya PIC-nya), dan kosongkan "citedSources": [].
+- Deteksi konflik: bila dua SOP saling bertentangan untuk hal sama, set "hasConflict": true, jelaskan kedua versi beserta nomor SOP di jawaban dan "conflictSummary".`);
+  }
+
+  if (opts.wantsVisual) {
+    sections.push(`ATURAN GAMBAR / SCREENSHOT / DIAGRAM SOP:
+- Cek INVENTARIS GAMBAR/FOTO ASLI terlebih dahulu. Jika foto modul/halaman PDF yang SESUAI bagian yang ditanyakan tersedia: set "showVisual": true, "visualType": "pdf_page", isi "visualPageNumbers" (atau [] untuk foto modul), dan jawab singkat 1-2 kalimat.
+- Jika bagian yang diminta BELUM memiliki foto/PDF: JANGAN ganti dengan foto bagian lain; sampaikan jujur bahwa gambar belum tersimpan untuk bagian tersebut dan set "showVisual": false, "visualPageNumbers": [].
+- Jika pengguna meminta diagram alur/flowchart/bagan: set "showVisual": true, "visualType": "diagram".`);
+  }
+
+  if (opts.hasAssetContext) {
+    sections.push(`ATURAN ASET & MAINTENANCE:
+- Sajikan ringkasan total & tabel Markdown rapi HANYA dari blok DATA INVENTARIS ASET & JADWAL MAINTENANCE. Prioritaskan jadwal **Terlambat** / **Mendekati Jatuh Tempo** di urutan teratas (tanggal jatuh tempo, aset, nopol/seri, siklus, PIC/vendor). Set "answered": true, "usedAssetData": true.`);
+  }
+
+  if (opts.erpSummaryText) {
+    const erpLower = opts.erpSummaryText.toLowerCase();
+    const erpRules: string[] = [
+      `ATURAN DATA LIVE ERP:`,
+      `- Cut-off pelaporan aktif mulai **1 Maret 2026**; transaksi operasional & Laba Rugi < 2026-03-01 diabaikan. Pengecualian: saldo **Piutang (AR)**, **Hutang (AP)**, dan **Aset Tetap** tetap kumulatif termasuk carry-over < Maret 2026 (tandai carry-over bila ada).`,
+      `- Periode default transaksi operasional = **bulan berjalan** sesuai \`FOKUS PERIODE PERCAKAPAN\`. Sebutkan periode secara jelas; bila daftar dipotong/dibatasi, cantumkan jumlah tampil vs total dokumen dan infokan pengguna dapat menyebut bulan lain atau "semua bulan". Jika diminta per bulan/tren, tampilkan tabel urut kronologis.`,
+      `- Status Outstanding: \`Approved\` = belum dijalankan ke tahap berikutnya sama sekali (JANGAN sarankan cek dokumen tahap berikutnya yang belum ada di followUpPrompts); \`In Progress\` = baru diproses sebagian.`,
+      `- Set "answered": true, "usedErpData": true. Format nilai Rupiah presisi (\`Rp ...\`).`,
+    ];
+
+    if (erpLower.includes('stok') || erpLower.includes('gudang') || erpLower.includes('intransit')) {
+      erpRules.push(
+        `- Stok Gudang: **Gudang Intransit** adalah gudang virtual (barang sudah di-DO, belum di-SI). Stok Fisik/Tersedia WAJIB mengecualikan Gudang Intransit dan JANGAN menandai saldo ≤ 0 di Intransit sebagai kekosongan stok fisik. Jika ditanya Intransit, tampilkan terpisah dengan label **"Barang sudah dikirim, belum diinvoice"**.`
+      );
+    }
+    if (erpLower.includes('purchasing') || erpLower.includes('pembelian') || erpLower.includes('supplier')) {
+      erpRules.push(
+        `- Purchasing: gunakan angka Buku Besar/Laporan Keuangan sebagai total utama Pembelian Bersih, Domestic, Import, Return & Discount, lalu tampilkan rincian operasional (PO/PR/GRN/Faktur/Top Supplier/Aging Hutang) beserta selisih rekonsiliasi bila relevan.`
+      );
+    }
+    if (erpLower.includes('penjualan') || erpLower.includes('sales') || erpLower.includes('piutang')) {
+      erpRules.push(
+        `- Sales: sajikan ringkasan omzet, collection, piutang/overdue, dan tabel transaksi rapi (no dokumen, tanggal, customer, nilai, status) sesuai periode fokus.`
+      );
+    }
+    if (erpLower.includes('laba rugi') || erpLower.includes('neraca') || erpLower.includes('keuangan')) {
+      erpRules.push(
+        `- Finance: sajikan Laba Rugi, Neraca, Kas/Bank, dan persediaan secara presisi (secara akuntansi, Nilai Persediaan/HPP/Neraca tetap menyertakan Gudang Intransit hingga SI terbit).`
+      );
+    }
+    if (erpLower.includes('aset tetap') || erpLower.includes('penyusutan')) {
+      erpRules.push(
+        `- Aset Tetap ERP: tampilkan ringkasan nilai perolehan, akumulasi penyusutan, sisa nilai buku, dan susut/bulan. Jika ditanya jadwal ganti oli/STNK/KIR aset ERP, jelaskan jadwal diisi manual di menu **Aset & Maintenance**.`
+      );
+    }
+    sections.push(erpRules.join('\n'));
+  }
+
+  if (opts.wantsChart) {
+    sections.push(`ATURAN DIAGRAM & CHART PRESENTASI:
+- Karena pengguna meminta diagram/grafik/chart, isi objek "chartSpec" dengan angka numerik murni (tanpa pemisah ribuan di JSON), jangan masukkan baris Total ke array labels/series, dan set "showVisual": false.`);
+  }
+
+  if (opts.hasDeniedDomains) {
+    sections.push(`ATURAN BATASAN HAK AKSES ROLE:
+- Tolak secara sopan dan tegas permintaan data yang tercantum pada "AKSES DITOLAK SERVER". DILARANG menebak atau mengarang angka untuk modul yang ditolak; arahkan ke divisi terkait/Administrator dan set "answered": true, "usedErpData": false, "chartSpec": null.`);
+  }
+
+  return sections.join('\n\n');
+}
 
 export interface AiAccessControlContext {
   roleCode: string;
@@ -1352,14 +1357,26 @@ export async function generateGroundedSopAnswer(params: {
   });
 
   const ai = getAiClient();
-  const qaAttempts = buildQaModelAttempts();
+  const wantsVisual = isVisualRequest(question) || isDiagramRequest(question);
+  const wantsChart = isDataChartVisualQuery(question);
+  const dynamicRules = buildDynamicRagSystemRules({
+    question,
+    hasSopChunks: topScored.length > 0,
+    hasAssetContext: Boolean(assetMaintenanceContext),
+    erpSummaryText: erpStockContext?.summaryText,
+    hasDeniedDomains,
+    wantsVisual,
+    wantsChart,
+  });
+  const needsDeep = isDeepReasoningQaQuery(question, topScored.length >= 2);
+  const qaAttempts = buildQaModelAttempts(needsDeep);
 
   let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
   let lastQaErr: unknown = null;
   for (let i = 0; i < qaAttempts.length; i++) {
     const attempt = qaAttempts[i];
     if (attempt.delayMs > 0) {
-      const jitterMs = Math.floor(Math.random() * 250);
+      const jitterMs = Math.floor(Math.random() * 150);
       await sleep(attempt.delayMs + jitterMs);
     }
     try {
@@ -1367,7 +1384,7 @@ export async function generateGroundedSopAnswer(params: {
         model: attempt.model,
         contents: prompt,
         config: {
-          systemInstruction: `${RAG_BASE_SYSTEM_RULES}${buildAiLanguageDirective(effectiveLocale)}`,
+          systemInstruction: `${dynamicRules}${buildAiLanguageDirective(effectiveLocale)}`,
           ...(attempt.level ? { thinkingConfig: { thinkingLevel: attempt.level } } : {}),
           responseMimeType: 'application/json',
           responseSchema: {
@@ -1552,15 +1569,30 @@ export async function streamGroundedSopAnswer(params: {
     accessControlContext,
   });
 
-  const streamInstruction = `${RAG_BASE_SYSTEM_RULES}${buildAiLanguageDirective(effectiveLocale)}
+  const wantsVisual = isVisualRequest(question) || isDiagramRequest(question);
+  const wantsChart = isDataChartVisualQuery(question);
+  const dynamicRules = buildDynamicRagSystemRules({
+    question,
+    hasSopChunks: topScored.length > 0,
+    hasAssetContext: Boolean(assetMaintenanceContext),
+    erpSummaryText: erpStockContext?.summaryText,
+    hasDeniedDomains,
+    wantsVisual,
+    wantsChart,
+  });
+
+  const chartMetaHint = wantsChart
+    ? ` Isi "chartSpec":{"title":"...","subtitle":"...","recommendedType":"bar|horizontal_bar|line|area|donut|pie|stacked_bar","valueFormat":"currency|number|percent","unitLabel":"Rp","categoryLabel":"...","labels":["..."],"series":[{"name":"...","values":[123]}],"insightSummary":"..."}.`
+    : ` Set "chartSpec":null.`;
+
+  const streamInstruction = `${dynamicRules}${buildAiLanguageDirective(effectiveLocale)}
 
 FORMAT OUTPUT WAJIB:
-1. Tulis terlebih dahulu jawaban Markdown bergaya percakapan modern (ringkas, langsung ke inti, kalimat pembuka 1 baris, poin-poin bersih atau tabel Markdown bila cocok, cetak tebal selektif pada entitas/angka penting, \`inline code\` untuk kode/nomor/status, serta 1 kalimat penutup atau follow-up natural — TANPA pembungkus JSON atau blok kode di luar jawaban).
-2. Tepat di baris baru setelah jawaban selesai, tambahkan blok metadata persis dengan format berikut:
+1. Tulis langsung jawaban Markdown yang ringkas dan bersih (TANPA pembungkus JSON).
+2. Setelah jawaban selesai, tulis tepat satu blok metadata JSON 1 baris:
 ${STREAM_META_START}
-{"answered":true,"isConversational":false,"usedAssetData":false,"usedErpData":false,"hasConflict":false,"conflictSummary":"","suggestedContact":"","showVisual":false,"visualType":"pdf_page","visualPageNumbers":[],"chartSpec":null,"followUpPrompts":["Follow-up question 1","Follow-up question 2"],"citedSources":[{"sopId":"...","docNumber":"...","title":"...","version":1,"sectionTitle":"...","divisionName":"..."}]}
-${STREAM_META_END}
-Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "isConversational": true untuk sapaan/pertanyaan umum kemampuan asisten. Set "usedAssetData": true jika jawaban memakai data aset/maintenance perusahaan, set "usedErpData": true jika jawaban memakai data live ERP, dan hanya menyertakan sopId yang benar-benar ada di KUTIPAN SOP. Isi "followUpPrompts" dengan 2-3 saran pertanyaan lanjutan singkat (maks. 75 karakter) sesuai bahasa output aktif. Set "showVisual": true dan isi "visualPageNumbers" HANYA jika pengguna meminta contoh gambar/menu/screenshot/diagram alur SOP. Set "chartSpec": null secara default; HANYA isi "chartSpec":{"title":"...","subtitle":"...","recommendedType":"bar|horizontal_bar|line|area|donut|pie|stacked_bar","valueFormat":"currency|number|percent","unitLabel":"Rp","categoryLabel":"...","labels":["Mar 2026","Apr 2026"],"series":[{"name":"...","values":[9147029581,9795715088]}],"insightSummary":"1 sentence presentation takeaway"} apabila pengguna secara eksplisit meminta diagram, grafik, chart, atau bahan presentasi.`;
+{"answered":true,"isConversational":false,"usedAssetData":false,"usedErpData":false,"hasConflict":false,"conflictSummary":"","suggestedContact":"","showVisual":false,"visualType":"pdf_page","visualPageNumbers":[],"chartSpec":null,"followUpPrompts":["Saran 1","Saran 2"],"citedSources":[]}
+${STREAM_META_END}${chartMetaHint}`;
 
   const ai = getAiClient();
 
@@ -1568,6 +1600,17 @@ Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "is
   const trackedOnDelta = (chunk: string) => {
     emittedAny = true;
     onDelta(chunk);
+  };
+
+  // Hitung panjang tail yang cocok dengan awalan marker STREAM_META_START agar token awal langsung mengalir tanpa tertahan 14 karakter
+  const getTrailingMetaPrefixLen = (text: string): number => {
+    const maxCheck = Math.min(text.length, STREAM_META_START.length - 1);
+    for (let len = maxCheck; len >= 1; len--) {
+      if (text.endsWith(STREAM_META_START.slice(0, len))) {
+        return len;
+      }
+    }
+    return 0;
   };
 
   const runModelStream = async (model: string, thinkingLevel?: ThinkingLevel) => {
@@ -1596,7 +1639,8 @@ Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "is
           emittedLen = markerIdx;
         }
       } else {
-        const safeEnd = Math.max(emittedLen, fullRaw.length - STREAM_META_START.length);
+        const holdback = getTrailingMetaPrefixLen(fullRaw);
+        const safeEnd = Math.max(emittedLen, fullRaw.length - holdback);
         if (safeEnd > emittedLen) {
           const toEmit = fullRaw.slice(emittedLen, safeEnd);
           if (toEmit) trackedOnDelta(toEmit);
@@ -1704,13 +1748,14 @@ Pastikan JSON di dalam blok ${STREAM_META_START} valid dalam satu baris. Set "is
     );
   };
 
-  const streamAttempts = buildQaModelAttempts();
+  const needsDeep = isDeepReasoningQaQuery(question, topScored.length >= 2);
+  const streamAttempts = buildQaModelAttempts(needsDeep);
 
   let lastStreamErr: unknown = null;
   for (let i = 0; i < streamAttempts.length; i++) {
     const attempt = streamAttempts[i];
     if (attempt.delayMs > 0) {
-      const jitterMs = Math.floor(Math.random() * 250);
+      const jitterMs = Math.floor(Math.random() * 150);
       await sleep(attempt.delayMs + jitterMs);
     }
     try {

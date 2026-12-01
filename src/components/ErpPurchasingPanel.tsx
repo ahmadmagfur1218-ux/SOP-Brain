@@ -23,6 +23,7 @@ import { fetchApiJson, isAccessDeniedError } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
 import { useI18n } from '../lib/i18n';
 import { AccessDeniedView } from './AccessDeniedView';
+import type { ErpInspectTarget } from './ErpDocDetailModal';
 import {
   classifyGrnStatusCode,
   classifyStandardStatusCode,
@@ -282,7 +283,9 @@ interface RelatedTxModalContext {
 interface ErpPurchasingPanelProps {
   idToken: string;
   onAskAiQuestion: (question: string) => void;
-  onDownloadBridge: () => void;
+  // [ACCESS-CONTROL] Opsional — hanya diteruskan untuk Administrator
+  onDownloadBridge?: () => void;
+  onInspectErp?: (target: ErpInspectTarget) => void;
   pendingSummary?: PendingTransactionsSummaryResponse | null;
   pendingNavTarget?: PendingNavigationTarget | null;
   onClearPendingNav?: () => void;
@@ -500,6 +503,7 @@ export function ErpPurchasingPanel({
   idToken,
   onAskAiQuestion,
   onDownloadBridge,
+  onInspectErp,
   pendingSummary,
   pendingNavTarget,
   onClearPendingNav,
@@ -892,7 +896,7 @@ export function ErpPurchasingPanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!isServerWarmupError && (
+          {!isServerWarmupError && onDownloadBridge && (
             <button
               type="button"
               onClick={onDownloadBridge}
@@ -1481,9 +1485,27 @@ export function ErpPurchasingPanel({
                             className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
                           >
                             <td className="px-3 py-2 text-slate-900 dark:text-slate-100">
-                              <div className="font-medium truncate max-w-[200px]" title={sup.supplierName}>
-                                {sup.supplierName}
-                              </div>
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({
+                                      mode: 'contact',
+                                      contactType: 'supplier',
+                                      id: sup.supplierId,
+                                      name: sup.supplierName,
+                                    })
+                                  }
+                                  className="font-medium truncate max-w-[200px] block text-left hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline cursor-pointer"
+                                  title={sup.supplierName}
+                                >
+                                  {sup.supplierName}
+                                </button>
+                              ) : (
+                                <div className="font-medium truncate max-w-[200px]" title={sup.supplierName}>
+                                  {sup.supplierName}
+                                </div>
+                              )}
                               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                                 {sup.supplierCode}
                               </div>
@@ -1669,9 +1691,21 @@ export function ErpPurchasingPanel({
                           className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
                         >
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                              {inv.docNo}
-                            </div>
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({ mode: 'doc', docType: 'ri', id: inv.id, docNo: inv.docNo })
+                                }
+                                className="font-mono font-semibold text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer text-left"
+                              >
+                                {inv.docNo}
+                              </button>
+                            ) : (
+                              <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                {inv.docNo}
+                              </div>
+                            )}
                             {inv.refNo && (
                               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                                 Ref: {inv.refNo}
@@ -1691,7 +1725,23 @@ export function ErpPurchasingPanel({
                             </div>
                           </td>
                           <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 max-w-[220px] truncate" title={inv.supplierName}>
-                            {inv.supplierName}
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({
+                                    mode: 'contact',
+                                    contactType: 'supplier',
+                                    name: inv.supplierName,
+                                  })
+                                }
+                                className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline truncate max-w-full block text-left cursor-pointer"
+                              >
+                                {inv.supplierName}
+                              </button>
+                            ) : (
+                              inv.supplierName
+                            )}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <div className="font-medium text-slate-700 dark:text-slate-300">
@@ -2023,7 +2073,19 @@ export function ErpPurchasingPanel({
                           className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
                         >
                           <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            {inv.docNo}
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({ mode: 'doc', docType: 'ri', id: inv.id, docNo: inv.docNo })
+                                }
+                                className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer"
+                              >
+                                {inv.docNo}
+                              </button>
+                            ) : (
+                              inv.docNo
+                            )}
                             {inv.isCarryOver && (
                               <span className="ml-1.5 text-[10px] font-sans font-semibold text-amber-700 dark:text-amber-400">
                                 [Carry-Over]
@@ -2044,7 +2106,23 @@ export function ErpPurchasingPanel({
                             {inv.isOverdue ? ` · ${tr('Jatuh Tempo', 'Overdue', '期限超過')}` : ''}
                           </td>
                           <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 max-w-[240px] truncate" title={inv.supplierName}>
-                            {inv.supplierName}
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({
+                                    mode: 'contact',
+                                    contactType: 'supplier',
+                                    name: inv.supplierName,
+                                  })
+                                }
+                                className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline truncate max-w-full block text-left cursor-pointer"
+                              >
+                                {inv.supplierName}
+                              </button>
+                            ) : (
+                              inv.supplierName
+                            )}
                           </td>
                           <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {inv.originType}
@@ -2169,14 +2247,16 @@ export function ErpPurchasingPanel({
                     )}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={onDownloadBridge}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{t('erp.downloadBridge')}</span>
-                </button>
+                {onDownloadBridge && (
+                  <button
+                    type="button"
+                    onClick={onDownloadBridge}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t('erp.downloadBridge')}</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2234,7 +2314,19 @@ export function ErpPurchasingPanel({
                           className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40"
                         >
                           <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            {po.docNo}
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({ mode: 'doc', docType: 'po', id: po.id, docNo: po.docNo })
+                                }
+                                className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer"
+                              >
+                                {po.docNo}
+                              </button>
+                            ) : (
+                              po.docNo
+                            )}
                           </td>
                           <td className="px-3 py-2.5 font-mono whitespace-nowrap">
                             <div className="text-slate-800 dark:text-slate-200">{po.date || '-'}</div>
@@ -2245,7 +2337,23 @@ export function ErpPurchasingPanel({
                             )}
                           </td>
                           <td className="px-3 py-2.5 text-slate-800 dark:text-slate-200 max-w-[240px] truncate" title={po.supplierName}>
-                            {po.supplierName}
+                            {onInspectErp ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onInspectErp({
+                                    mode: 'contact',
+                                    contactType: 'supplier',
+                                    name: po.supplierName,
+                                  })
+                                }
+                                className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline truncate max-w-full block text-left cursor-pointer"
+                              >
+                                {po.supplierName}
+                              </button>
+                            ) : (
+                              po.supplierName
+                            )}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <div className="text-slate-700 dark:text-slate-300">{po.originType}</div>
@@ -2483,13 +2591,41 @@ export function ErpPurchasingPanel({
                         return (
                           <tr key={g.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                             <td className="px-3 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                              {g.docNo}
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({ mode: 'doc', docType: 'grn', id: g.id, docNo: g.docNo })
+                                  }
+                                  className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer"
+                                >
+                                  {g.docNo}
+                                </button>
+                              ) : (
+                                g.docNo
+                              )}
                             </td>
                             <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                               {g.date || '-'}
                             </td>
                             <td className="px-3 py-2 text-slate-800 dark:text-slate-200">
-                              {g.supplierName}
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({
+                                      mode: 'contact',
+                                      contactType: 'supplier',
+                                      name: g.supplierName,
+                                    })
+                                  }
+                                  className="hover:text-[var(--accent-text)] dark:hover:text-[var(--accent)] hover:underline text-left cursor-pointer"
+                                >
+                                  {g.supplierName}
+                                </button>
+                              ) : (
+                                g.supplierName
+                              )}
                             </td>
                             <td className="px-3 py-2 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                               {g.warehouse}
@@ -2615,7 +2751,19 @@ export function ErpPurchasingPanel({
                         return (
                           <tr key={pr.id} className="hover:bg-[var(--surface-2)] dark:hover:bg-slate-800/40">
                             <td className="px-3 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                              {pr.docNo}
+                              {onInspectErp ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onInspectErp({ mode: 'doc', docType: 'pr', id: pr.id, docNo: pr.docNo })
+                                  }
+                                  className="text-[var(--accent-text)] dark:text-[var(--accent)] hover:underline cursor-pointer"
+                                >
+                                  {pr.docNo}
+                                </button>
+                              ) : (
+                                pr.docNo
+                              )}
                             </td>
                             <td className="px-3 py-2 font-mono whitespace-nowrap">
                               <div className="text-slate-800 dark:text-slate-200">{pr.date || '-'}</div>
@@ -2746,14 +2894,16 @@ export function ErpPurchasingPanel({
                       'すべての調達関連書類を表示するには、ローカルブリッジを最新版に更新してください。'
                     )}
                   </span>
-                  <button
-                    type="button"
-                    onClick={onDownloadBridge}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>{t('erp.downloadBridge')}</span>
-                  </button>
+                  {onDownloadBridge && (
+                    <button
+                      type="button"
+                      onClick={onDownloadBridge}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--surface)] text-[var(--text)] border border-[var(--border-strong)] cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{t('erp.downloadBridge')}</span>
+                    </button>
+                  )}
                 </div>
               )}
 
