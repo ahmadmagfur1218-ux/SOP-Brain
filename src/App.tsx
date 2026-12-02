@@ -5,7 +5,6 @@ import {
   Bell,
   BellRing,
   BookOpen,
-  Building2,
   Calendar,
   ChevronDown,
   ChevronRight,
@@ -13,12 +12,10 @@ import {
   FileDown,
   FilePlus2,
   KeyRound,
-  Landmark,
   LayoutDashboard,
   Loader2,
   LogOut,
   MessageSquareText,
-  Package,
   PanelLeftClose,
   PanelLeftOpen,
   PieChart,
@@ -26,8 +23,6 @@ import {
   Server,
   Shield,
   ShieldCheck,
-  ShoppingCart,
-  TrendingUp,
   Users,
   Wrench,
   X,
@@ -212,6 +207,7 @@ function pickFirstPermittedView(perms: RolePermissionMatrix | null | undefined):
 }
 
 function pickFirstPermittedErpTab(perms: RolePermissionMatrix | null | undefined): ErpModuleTab {
+  if (canAccessAnyErpModule(perms)) return 'bi';
   const order: ErpModuleTab[] = ['bi', 'finance', 'purchasing', 'sales', 'stock', 'assets'];
   for (const tab of order) {
     if (hasMenuPermission(perms, ERP_TAB_TO_MENU[tab], 'view')) return tab;
@@ -255,7 +251,7 @@ function SopBrainApp() {
   const [idToken, setIdToken] = useState<string>('');
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
   const [activeErpModule, setActiveErpModule] = useState<ErpModuleTab>('bi');
-  const [erpSubmenuOpen, setErpSubmenuOpen] = useState(true);
+  const [erpNavNonce, setErpNavNonce] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileNotifOpen, setMobileNotifOpen] = useState(false);
@@ -913,8 +909,8 @@ function SopBrainApp() {
 
   const handleSelectPendingRule = (rule: PendingRuleEvaluation) => {
     setActiveErpModule(rule.targetErpTab);
+    setErpNavNonce((n) => n + 1);
     setActiveView('erp-stock');
-    setErpSubmenuOpen(true);
     setPendingErpNavTarget({
       ruleId: rule.ruleId,
       module: rule.module,
@@ -947,60 +943,14 @@ function SopBrainApp() {
     }
   };
 
-  const allErpSubItems: {
-    id: ErpModuleTab;
-    menuId: string;
-    label: string;
-    icon: React.ReactNode;
-    pendingCount?: number;
-    pendingUrgency?: PendingUrgencyLevel | null;
-    pendingLoading?: boolean;
-  }[] = [
-    {
-      id: 'bi',
-      menuId: 'erp_bi',
-      label: t('menu.erpBi'),
-      icon: <PieChart className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'finance',
-      menuId: 'erp_finance',
-      label: t('menu.erpFinance'),
-      icon: <Landmark className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'purchasing',
-      menuId: 'erp_purchasing',
-      label: t('menu.erpPurchasing'),
-      icon: <ShoppingCart className="w-3.5 h-3.5" />,
-      pendingCount: pendingSummary?.byModule?.purchasing?.count || 0,
-      pendingUrgency: pendingSummary?.byModule?.purchasing?.highestUrgency || null,
-      pendingLoading: pendingLoading && !pendingSummary,
-    },
-    {
-      id: 'sales',
-      menuId: 'erp_sales',
-      label: t('menu.erpSales'),
-      icon: <TrendingUp className="w-3.5 h-3.5" />,
-      pendingCount: pendingSummary?.byModule?.sales?.count || 0,
-      pendingUrgency: pendingSummary?.byModule?.sales?.highestUrgency || null,
-      pendingLoading: pendingLoading && !pendingSummary,
-    },
-    {
-      id: 'stock',
-      menuId: 'erp_inventory',
-      label: t('menu.erpStock'),
-      icon: <Package className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'assets',
-      menuId: 'erp_assets',
-      label: t('menu.erpAssets'),
-      icon: <Building2 className="w-3.5 h-3.5" />,
-    },
-  ];
-
-  const erpSubItems = allErpSubItems.filter((sub) => canViewMenu(sub.menuId));
+  const erpModuleBreadcrumbLabel: Record<ErpModuleTab, string> = {
+    bi: t('menu.erpBi'),
+    finance: t('menu.erpFinance'),
+    purchasing: t('menu.erpPurchasing'),
+    sales: t('menu.erpSales'),
+    stock: t('menu.erpStock'),
+    assets: t('menu.erpAssets'),
+  };
 
   interface NavItemDef {
     id: ActiveView;
@@ -1008,7 +958,7 @@ function SopBrainApp() {
     icon: React.ReactNode;
     visible: boolean;
     count?: number;
-    hasErpSubmenu?: boolean;
+    isErpHub?: boolean;
   }
 
   const navGroups: { key: string; label: string; items: NavItemDef[] }[] = [
@@ -1044,10 +994,10 @@ function SopBrainApp() {
       items: [
         {
           id: 'erp-stock',
-          label: t('menu.erpLive'),
-          icon: <Package className="w-4 h-4" />,
-          visible: canViewAnyErp && erpSubItems.length > 0,
-          hasErpSubmenu: true,
+          label: tr('ERP Live & BI', 'ERP Live & BI', 'ERP Live・BI'),
+          icon: <PieChart className="w-4 h-4" />,
+          visible: canViewAnyErp,
+          isErpHub: true,
         },
         {
           id: 'assets',
@@ -1139,9 +1089,7 @@ function SopBrainApp() {
     }
   }
   const activeErpSubLabel =
-    activeView === 'erp-stock'
-      ? erpSubItems.find((s) => s.id === activeErpModule)?.label
-      : undefined;
+    activeView === 'erp-stock' ? erpModuleBreadcrumbLabel[activeErpModule] : undefined;
 
   const rbacRoleTranslated = rbacSession
     ? (() => {
@@ -1156,7 +1104,7 @@ function SopBrainApp() {
 
   const mobileShortLabelByView: Record<ActiveView, string> = {
     dashboard: tr('Beranda', 'Home', 'ホーム'),
-    'erp-stock': tr('ERP Live', 'ERP Live', 'ERP'),
+    'erp-stock': tr('ERP & BI', 'ERP & BI', 'ERP・BI'),
     chat: tr('Tanya AI', 'Ask AI', 'AI質問'),
     repository: tr('SOP', 'SOP', 'SOP'),
     'sop-compliance': tr('Guard', 'Guard', '監視'),
@@ -1177,8 +1125,8 @@ function SopBrainApp() {
         label: item.label,
         shortLabel: mobileShortLabelByView[item.id] || item.label,
         icon: item.icon,
-        badgeCount: item.hasErpSubmenu ? pendingTxCount : item.count,
-        badgeUrgency: item.hasErpSubmenu ? pendingSummary?.highestUrgency : null,
+        badgeCount: item.isErpHub ? pendingTxCount : item.count,
+        badgeUrgency: item.isErpHub ? pendingSummary?.highestUrgency : null,
         highlight: item.id === 'chat',
       }))
   );
@@ -1245,17 +1193,8 @@ function SopBrainApp() {
                         type="button"
                         title={isCompact ? item.label : undefined}
                         onClick={() => {
-                          if (item.hasErpSubmenu) {
-                            if (activeView === 'erp-stock' && !isCompact) {
-                              setErpSubmenuOpen((v) => !v);
-                            } else {
-                              setActiveView('erp-stock');
-                              setErpSubmenuOpen(true);
-                            }
-                          } else {
-                            setActiveView(item.id);
-                          }
-                          if (isMobileDrawer && !item.hasErpSubmenu) {
+                          setActiveView(item.id);
+                          if (isMobileDrawer) {
                             setMobileMenuOpen(false);
                           }
                         }}
@@ -1280,7 +1219,7 @@ function SopBrainApp() {
                           {!isCompact && <span className="truncate">{item.label}</span>}
                         </span>
 
-                        {isCompact && item.hasErpSubmenu && (
+                        {isCompact && item.isErpHub && (
                           <PendingCountBadge
                             count={pendingTxCount}
                             urgency={pendingSummary?.highestUrgency}
@@ -1290,13 +1229,13 @@ function SopBrainApp() {
                           />
                         )}
 
-                        {isCompact && !item.hasErpSubmenu && Boolean(item.count) && (
+                        {isCompact && !item.isErpHub && Boolean(item.count) && (
                           <PendingCountBadge count={item.count || 0} corner onDarkSurface />
                         )}
 
                         {!isCompact && (
                           <span className="flex items-center gap-1.5 shrink-0 ml-2">
-                            {item.hasErpSubmenu && !erpSubmenuOpen && (
+                            {item.isErpHub && (
                               <PendingCountBadge
                                 count={pendingTxCount}
                                 urgency={pendingSummary?.highestUrgency}
@@ -1309,74 +1248,10 @@ function SopBrainApp() {
                                 {formatBadgeCount(item.count || 0)}
                               </span>
                             )}
-                            {item.hasErpSubmenu && (
-                              <ChevronDown
-                                className={`w-3.5 h-3.5 text-[#9BCACA] dark:text-[#64748B] transition-transform duration-200 ${
-                                  erpSubmenuOpen ? 'rotate-180' : ''
-                                }`}
-                              />
-                            )}
                           </span>
                         )}
                       </button>
                     </div>
-
-                    {/* Smooth Expand/Collapse Submenu for ERP Live modules */}
-                    {item.hasErpSubmenu && !isCompact && (
-                      <div
-                        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
-                          erpSubmenuOpen
-                            ? 'grid-rows-[1fr] opacity-100'
-                            : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-                        }`}
-                      >
-                        <div className="overflow-hidden">
-                          <div className="pl-4 pr-1 pt-0.5 pb-1 space-y-0.5 border-l border-white/[0.14] dark:border-[#232D3B] ml-5">
-                            {erpSubItems.map((sub) => {
-                              const subActive =
-                                activeView === 'erp-stock' && activeErpModule === sub.id;
-                              return (
-                                <button
-                                  key={sub.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveErpModule(sub.id);
-                                    setActiveView('erp-stock');
-                                    if (isMobileDrawer) setMobileMenuOpen(false);
-                                  }}
-                                  className={`w-full flex items-center justify-between gap-2 h-8 px-2.5 rounded-[6px] text-xs transition-colors duration-150 cursor-pointer ${
-                                    subActive
-                                      ? 'bg-white/[0.13] dark:bg-[#108486]/16 text-white font-semibold'
-                                      : 'text-[#B5DADA] dark:text-[#94A3B8] hover:bg-white/[0.07] dark:hover:bg-white/[0.05] hover:text-white'
-                                  }`}
-                                >
-                                  <span className="flex items-center gap-2 min-w-0">
-                                    <span
-                                      className={`shrink-0 ${
-                                        subActive
-                                          ? 'text-[#5EEAD4] dark:text-[#45C8C4]'
-                                          : 'text-[#84BABA] dark:text-[#64748B]'
-                                      }`}
-                                    >
-                                      {sub.icon}
-                                    </span>
-                                    <span className="truncate">{sub.label}</span>
-                                  </span>
-                                  {(sub.pendingCount || sub.pendingLoading) ? (
-                                    <PendingCountBadge
-                                      count={sub.pendingCount || 0}
-                                      urgency={sub.pendingUrgency}
-                                      loading={sub.pendingLoading}
-                                      onDarkSurface
-                                    />
-                                  ) : null}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -1922,6 +1797,7 @@ function SopBrainApp() {
                   idToken={idToken}
                   onNavigateErpModule={(mod) => {
                     setActiveErpModule(mod);
+                    setErpNavNonce((n) => n + 1);
                     setActiveView('erp-stock');
                   }}
                   onNavigateView={(view) => setActiveView(view)}
@@ -2076,6 +1952,7 @@ function SopBrainApp() {
                   )}
                   directory={directory}
                   activeModuleExternal={activeErpModule}
+                  erpNavNonce={erpNavNonce}
                   onActiveModuleChange={setActiveErpModule}
                   pendingSummary={pendingSummary}
                   pendingNavTarget={pendingErpNavTarget}
@@ -2217,15 +2094,13 @@ function SopBrainApp() {
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
         activeView={activeView}
-        activeErpModule={activeErpModule}
         allItems={allMobileNavItems}
-        erpSubItems={erpSubItems}
+        canViewErp={canViewAnyErp}
+        erpPendingCount={pendingTxCount}
+        erpPendingUrgency={pendingSummary?.highestUrgency}
+        erpPendingLoading={pendingLoading && !pendingSummary}
         onSelectView={(viewId) => {
           setActiveView(viewId as ActiveView);
-        }}
-        onSelectErpModule={(mod) => {
-          setActiveErpModule(mod);
-          setActiveView('erp-stock');
         }}
       />
 
@@ -2529,6 +2404,7 @@ function SopBrainApp() {
         onSelectAssets={() => setActiveView('assets')}
         onSelectErpStock={() => {
           setActiveErpModule('stock');
+          setErpNavNonce((n) => n + 1);
           setActiveView('erp-stock');
         }}
         onInspectErp={(target) => setGlobalInspectTarget(target)}

@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   LogOut,
   Moon,
+  PieChart,
   Server,
   Sun,
   X,
@@ -20,7 +21,6 @@ import {
   formatBadgeCount,
   type PendingUrgencyLevel,
 } from '../config/pendingTransactionRules';
-import type { ErpModuleTab } from './ErpStockView';
 
 const MOBILE_LOCALE_OPTIONS: { code: LocaleCode; shortLabel: string }[] = [
   { code: 'id', shortLabel: 'ID' },
@@ -36,15 +36,6 @@ export interface MobileNavItem {
   badgeCount?: number;
   badgeUrgency?: PendingUrgencyLevel | null;
   highlight?: boolean;
-}
-
-export interface MobileErpQuickItem {
-  id: ErpModuleTab;
-  label: string;
-  icon: React.ReactNode;
-  pendingCount?: number;
-  pendingUrgency?: PendingUrgencyLevel | null;
-  pendingLoading?: boolean;
 }
 
 interface MobileBottomSheetProps {
@@ -341,22 +332,24 @@ interface MobileAppMenuSheetProps {
   open: boolean;
   onClose: () => void;
   activeView: string;
-  activeErpModule: ErpModuleTab;
   allItems: MobileNavItem[];
-  erpSubItems: MobileErpQuickItem[];
+  canViewErp?: boolean;
+  erpPendingCount?: number;
+  erpPendingUrgency?: PendingUrgencyLevel | null;
+  erpPendingLoading?: boolean;
   onSelectView: (viewId: string) => void;
-  onSelectErpModule: (mod: ErpModuleTab) => void;
 }
 
 export const MobileAppMenuSheet: React.FC<MobileAppMenuSheetProps> = ({
   open,
   onClose,
   activeView,
-  activeErpModule,
   allItems,
-  erpSubItems,
+  canViewErp = false,
+  erpPendingCount = 0,
+  erpPendingUrgency = null,
+  erpPendingLoading = false,
   onSelectView,
-  onSelectErpModule,
 }) => {
   const { locale, setLocale, tr, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
@@ -368,72 +361,61 @@ export const MobileAppMenuSheet: React.FC<MobileAppMenuSheetProps> = ({
       onClose={onClose}
       title={tr('Semua Menu NARA AI', 'All NARA AI Menus', 'NARA AI メニュー一覧')}
       subtitle={tr(
-        'Pilih modul kerja, ERP Live, atau pengaturan aplikasi',
-        'Choose a workspace module, ERP Live, or app preferences',
-        'モジュール・ERP Live・設定を選択'
+        'Pilih modul kerja, ERP Live & BI, atau pengaturan aplikasi',
+        'Choose a workspace module, ERP Live & BI, or app preferences',
+        'モジュール・ERP Live & BI・設定を選択'
       )}
     >
       <div className="p-4 space-y-5">
         {/* PWA Install Banner Card (auto-hides if already installed as standalone app) */}
         <PWAInstallButton variant="card" onActionComplete={onClose} />
 
-        {/* ERP Live Direct Modules */}
-        {erpSubItems.length > 0 && (
-          <section className="space-y-2.5">
-            <div className="flex items-center justify-between px-0.5">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t('menu.erpLive')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectView('erp-stock');
-                  onClose();
-                }}
-                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[var(--accent-text)] cursor-pointer"
-              >
-                <span>{tr('Buka ERP', 'Open ERP', 'ERPを開く')}</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {erpSubItems.map((sub) => {
-                const isActive = activeView === 'erp-stock' && activeErpModule === sub.id;
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectErpModule(sub.id);
-                      onClose();
-                    }}
-                    className={`min-h-[48px] px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 active:scale-[0.98] transition-all cursor-pointer ${
-                      isActive
-                        ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)] font-semibold'
-                        : 'bg-[var(--surface-2)]/65 border-[var(--border)] text-[var(--text)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`shrink-0 ${
-                          isActive ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        {sub.icon}
-                      </span>
-                      <span className="text-xs truncate">{sub.label}</span>
-                    </span>
-                    {(sub.pendingCount || sub.pendingLoading) ? (
-                      <PendingCountBadge
-                        count={sub.pendingCount || 0}
-                        urgency={sub.pendingUrgency}
-                        loading={sub.pendingLoading}
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
+        {/* Unified ERP Live & Business Intelligence Entry */}
+        {canViewErp && (
+          <section className="space-y-2">
+            <h3 className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              {t('menu.groups.erp')}
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectView('erp-stock');
+                onClose();
+              }}
+              className={`w-full px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+                activeView === 'erp-stock'
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)]'
+                  : 'bg-[var(--surface-2)]/65 border-[var(--border)] text-[var(--text)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                  <PieChart className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">
+                    {tr('ERP Live & BI', 'ERP Live & BI', 'ERP Live・BI')}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                    {tr(
+                      'Finance, Sales, Purchasing, Inventory, Production & Aset',
+                      'Finance, Sales, Purchasing, Inventory, Production & Assets',
+                      '財務・販売・購買・在庫・生産・固定資産'
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(erpPendingCount > 0 || erpPendingLoading) && (
+                  <PendingCountBadge
+                    count={erpPendingCount}
+                    urgency={erpPendingUrgency}
+                    loading={erpPendingLoading}
+                  />
+                )}
+                <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
+              </div>
+            </button>
           </section>
         )}
 

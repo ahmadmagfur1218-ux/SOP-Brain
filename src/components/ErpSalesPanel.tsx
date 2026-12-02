@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -398,18 +398,23 @@ export function ErpSalesPanel({
     storageKey: 'erp_sales_returns',
   });
 
-  const { setPage: setSoPage } = soPaging;
-  const { setPage: setDoPage } = doPaging;
-  const { setPage: setInvoicesPage } = invoicesPaging;
+  const { setPage: setSoPage, resetPage: resetSoPage } = soPaging;
+  const { setPage: setDoPage, resetPage: resetDoPage } = doPaging;
+  const { setPage: setInvoicesPage, resetPage: resetInvoicesPage } = invoicesPaging;
   const { setPage: setReturnsPage } = returnsPaging;
+
+  const lastConsumedPendingNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     setInvoiceStatusChip('all');
-    setInvoicesPage(1);
-  }, [subTab, setInvoicesPage]);
+    resetInvoicesPage();
+  }, [subTab, resetInvoicesPage]);
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.module !== 'sales') return;
+    if (lastConsumedPendingNonceRef.current === pendingNavTarget.nonce) return;
+    lastConsumedPendingNonceRef.current = pendingNavTarget.nonce;
+
     if (pendingNavTarget.subTab === 'so' || pendingNavTarget.subTab === 'do') {
       setSubTab(pendingNavTarget.subTab);
     }
@@ -417,18 +422,18 @@ export function ErpSalesPanel({
 
     if (pendingNavTarget.filterKey === 'pending_so_approved') {
       setSoStatusChip('approved');
-      setSoPage(1);
+      resetSoPage();
     } else if (pendingNavTarget.filterKey === 'pending_so_in_progress') {
       setSoStatusChip('in_progress');
-      setSoPage(1);
+      resetSoPage();
     } else if (pendingNavTarget.filterKey === 'pending_do_approval') {
       setDoStatusChip('need_approve');
-      setDoPage(1);
+      resetDoPage();
     } else if (pendingNavTarget.filterKey === 'pending_do_si') {
       setDoStatusChip('approved');
-      setDoPage(1);
+      resetDoPage();
     }
-  }, [pendingNavTarget, setDoPage, setSoPage]);
+  }, [pendingNavTarget, resetDoPage, resetSoPage]);
 
   const clearPendingDisplayFilter = () => {
     setSoStatusChip('all');
@@ -552,6 +557,7 @@ export function ErpSalesPanel({
     setSoPage(1);
     setDoPage(1);
     setPendingRuleId(null);
+    onClearPendingNav?.();
     void fetchSales({ q: '', dateFrom: ACTIVE_CUTOFF_DATE, dateTo: '' });
   };
 
@@ -1232,7 +1238,10 @@ export function ErpSalesPanel({
             onChange={(next) => {
               setSoStatusChip(next);
               setSoPage(1);
-              if (next === 'all') setPendingRuleId(null);
+              if (pendingRuleId && pendingRuleId.startsWith('sales_so_')) {
+                setPendingRuleId(null);
+              }
+              onClearPendingNav?.();
             }}
           />
 
@@ -1354,7 +1363,10 @@ export function ErpSalesPanel({
             onChange={(next) => {
               setDoStatusChip(next);
               setDoPage(1);
-              if (next === 'all') setPendingRuleId(null);
+              if (pendingRuleId && pendingRuleId.startsWith('sales_do_')) {
+                setPendingRuleId(null);
+              }
+              onClearPendingNav?.();
             }}
           />
 

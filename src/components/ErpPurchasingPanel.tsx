@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -573,6 +573,7 @@ export function ErpPurchasingPanel({
       if (doc.type === 'VP') return;
       setRelatedModal(null);
       setPendingRuleId(null);
+      onClearPendingNav?.();
       setInvoiceStatusChip('all');
       setApStatusChip('all');
       setPoStatusChip('all');
@@ -585,7 +586,7 @@ export function ErpPurchasingPanel({
       setAppliedSearch(doc.docNo);
       void fetchPurchasing({ q: doc.docNo, dateFrom: ACTIVE_CUTOFF_DATE, dateTo: '' });
     },
-    [fetchPurchasing]
+    [fetchPurchasing, onClearPendingNav]
   );
 
   const invoiceChipCounts = useMemo(() => {
@@ -710,14 +711,19 @@ export function ErpPurchasingPanel({
     storageKey: 'erp_purchasing_pr',
   });
 
-  const { setPage: setInvoicesPage } = invoicesPaging;
-  const { setPage: setUnpaidPage } = unpaidPaging;
-  const { setPage: setPoPage } = poPaging;
-  const { setPage: setGrnPage } = grnPaging;
-  const { setPage: setPrPage } = prPaging;
+  const { setPage: setInvoicesPage, resetPage: resetInvoicesPage } = invoicesPaging;
+  const { setPage: setUnpaidPage, resetPage: resetUnpaidPage } = unpaidPaging;
+  const { setPage: setPoPage, resetPage: resetPoPage } = poPaging;
+  const { setPage: setGrnPage, resetPage: resetGrnPage } = grnPaging;
+  const { setPage: setPrPage, resetPage: resetPrPage } = prPaging;
+
+  const lastConsumedPendingNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.module !== 'purchasing') return;
+    if (lastConsumedPendingNonceRef.current === pendingNavTarget.nonce) return;
+    lastConsumedPendingNonceRef.current = pendingNavTarget.nonce;
+
     if (
       pendingNavTarget.subTab === 'po' ||
       pendingNavTarget.subTab === 'grn_pr' ||
@@ -729,23 +735,33 @@ export function ErpPurchasingPanel({
 
     if (pendingNavTarget.filterKey === 'pending_po_need_approve') {
       setPoStatusChip('need_approve');
-      setPoPage(1);
+      resetPoPage();
     } else if (pendingNavTarget.filterKey === 'pending_po_approved') {
       setPoStatusChip('approved');
-      setPoPage(1);
+      resetPoPage();
     } else if (pendingNavTarget.filterKey === 'pending_po_in_progress') {
       setPoStatusChip('in_progress');
-      setPoPage(1);
+      resetPoPage();
     } else if (pendingNavTarget.filterKey === 'pending_grn_ri') {
       setGrnStatusChip('belum_ri');
-      setGrnPage(1);
+      resetGrnPage();
     } else if (pendingNavTarget.filterKey === 'pending_pr_po') {
       setPrStatusChip('approved');
-      setPrPage(1);
+      resetPrPage();
     } else if (pendingNavTarget.filterKey === 'pending_ri_vp') {
-      setUnpaidPage(1);
+      setApStatusChip('all');
+      resetUnpaidPage();
+    } else {
+      resetInvoicesPage();
     }
-  }, [pendingNavTarget, setGrnPage, setPoPage, setPrPage, setUnpaidPage]);
+  }, [
+    pendingNavTarget,
+    resetGrnPage,
+    resetInvoicesPage,
+    resetPoPage,
+    resetPrPage,
+    resetUnpaidPage,
+  ]);
 
   const clearPendingFilter = () => {
     setInvoiceStatusChip('all');
@@ -835,6 +851,7 @@ export function ErpPurchasingPanel({
     setGrnPage(1);
     setPrPage(1);
     setPendingRuleId(null);
+    onClearPendingNav?.();
     void fetchPurchasing({ q: '', dateFrom: ACTIVE_CUTOFF_DATE, dateTo: '' });
   };
 
@@ -2231,7 +2248,10 @@ export function ErpPurchasingPanel({
               onChange={(next) => {
                 setPoStatusChip(next);
                 setPoPage(1);
-                if (next === 'all') setPendingRuleId(null);
+                if (pendingRuleId && pendingRuleId.startsWith('purchasing_po_')) {
+                  setPendingRuleId(null);
+                }
+                onClearPendingNav?.();
               }}
             />
 
@@ -2544,9 +2564,10 @@ export function ErpPurchasingPanel({
                 onChange={(next) => {
                   setGrnStatusChip(next);
                   setGrnPage(1);
-                  if (next === 'all' && pendingRuleId === 'purchasing_grn_pending_ri') {
+                  if (pendingRuleId === 'purchasing_grn_pending_ri') {
                     setPendingRuleId(null);
                   }
+                  onClearPendingNav?.();
                 }}
               />
               <div
@@ -2702,9 +2723,10 @@ export function ErpPurchasingPanel({
                 onChange={(next) => {
                   setPrStatusChip(next);
                   setPrPage(1);
-                  if (next === 'all' && pendingRuleId === 'purchasing_pr_pending_po') {
+                  if (pendingRuleId === 'purchasing_pr_pending_po') {
                     setPendingRuleId(null);
                   }
+                  onClearPendingNav?.();
                 }}
               />
               <div

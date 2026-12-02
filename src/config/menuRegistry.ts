@@ -71,13 +71,15 @@ export const MENU_MODULE_TABS: MenuModuleTab[] = [
   },
   {
     id: 'erp_ops',
-    label: 'ERP Operasional',
-    description: 'Inventory, Purchasing, Sales, dan Fixed Assets',
+    label: 'ERP Live & BI · Data Live',
+    description:
+      'Akses tab Data & Transaksi Live di dalam ERP Live & BI: Purchasing, Sales, Inventory & Gudang, serta Fixed Assets',
   },
   {
     id: 'erp_finance_bi',
-    label: 'Keuangan & BI',
-    description: 'Finance & Accounting serta Business Intelligence (BI)',
+    label: 'ERP Live & BI · Analitik BI & Keuangan',
+    description:
+      'Akses tab Analitik KPI Business Intelligence (Finance, Sales, Purchasing, Inventory, Production) & Laporan Keuangan Live',
   },
   {
     id: 'governance',
@@ -153,10 +155,10 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
     ],
   },
 
-  // ===================== TAB 2: ERP OPERASIONAL =====================
+  // ===================== TAB 2: ERP LIVE & BI — DATA LIVE =====================
   {
     id: 'erp_purchasing',
-    label: 'Purchasing & Pembelian',
+    label: 'Purchasing & Pembelian (Data Live)',
     tabId: 'erp_ops',
     children: [
       {
@@ -206,7 +208,7 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
   },
   {
     id: 'erp_sales',
-    label: 'Sales & Penjualan',
+    label: 'Sales & Penjualan (Data Live)',
     tabId: 'erp_ops',
     children: [
       {
@@ -246,7 +248,7 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
   },
   {
     id: 'erp_inventory',
-    label: 'Inventory & Gudang',
+    label: 'Inventory & Gudang (Stok Live & Peta)',
     tabId: 'erp_ops',
     children: [
       {
@@ -272,7 +274,7 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
   },
   {
     id: 'erp_assets',
-    label: 'Fixed Assets ERP',
+    label: 'Fixed Assets ERP (Daftar Aset Live)',
     tabId: 'erp_ops',
     children: [
       {
@@ -291,10 +293,10 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
     ],
   },
 
-  // ===================== TAB 3: KEUANGAN & BI =====================
+  // ===================== TAB 3: ERP LIVE & BI — ANALITIK BI & KEUANGAN =====================
   {
     id: 'erp_bi',
-    label: 'Business Intelligence (BI)',
+    label: 'Business Intelligence — Analitik KPI',
     tabId: 'erp_finance_bi',
     children: [
       {
@@ -332,7 +334,7 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
   },
   {
     id: 'erp_finance',
-    label: 'Finance & Accounting',
+    label: 'Finance & Accounting (Laporan Keuangan Live)',
     tabId: 'erp_finance_bi',
     sensitive: true,
     children: [

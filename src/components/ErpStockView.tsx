@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
-  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -19,14 +18,11 @@ import {
   MapPin,
   MessageSquareText,
   Package,
-  PieChart,
   RefreshCw,
   Search,
-  ShoppingCart,
   SlidersHorizontal,
   Table2,
   Terminal,
-  TrendingUp,
   Truck,
   X,
 } from 'lucide-react';
@@ -47,29 +43,62 @@ import type {
   PendingTransactionsSummaryResponse,
 } from '../config/pendingTransactionRules';
 import { ErpDocDetailModal, type ErpInspectTarget } from './ErpDocDetailModal';
-import { ErpSalesPanel } from './ErpSalesPanel';
-import { ErpPurchasingPanel } from './ErpPurchasingPanel';
-import { ErpFinancePanel } from './ErpFinancePanel';
-import { ErpAssetsPanel } from './ErpAssetsPanel';
-import { ErpBusinessIntelligencePanel } from './ErpBusinessIntelligencePanel';
+import {
+  ErpBusinessIntelligencePanel,
+  type UnifiedBiScope,
+  type UnifiedBiViewMode,
+} from './ErpBusinessIntelligencePanel';
 import { ErpWarehouseMapPanel, type WarehouseSubView } from './ErpWarehouseMapPanel';
-import { PendingCountBadge } from './PendingTransactionWidgets';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
-import { hasMenuPermission, type RolePermissionMatrix } from '../config/menuRegistry';
+import {
+  canAccessAnyErpModule,
+  hasMenuPermission,
+  type RolePermissionMatrix,
+} from '../config/menuRegistry';
 import type { CreatePinnedChartInput } from '../lib/pinnedChartService';
 import type { PinnedChartDocument } from '../types/sop';
 import { AccessDeniedView } from './AccessDeniedView';
 
 export type ErpModuleTab = 'stock' | 'purchasing' | 'sales' | 'bi' | 'finance' | 'assets';
 
-const ERP_TAB_MENU_ID: Record<ErpModuleTab, string> = {
-  stock: 'erp_inventory',
-  purchasing: 'erp_purchasing',
-  sales: 'erp_sales',
-  bi: 'erp_bi',
-  finance: 'erp_finance',
-  assets: 'erp_assets',
-};
+function mapErpTabToBiNav(
+  tab: ErpModuleTab
+): { scope: UnifiedBiScope; viewMode: UnifiedBiViewMode } | null {
+  switch (tab) {
+    case 'finance':
+      return { scope: 'accounting', viewMode: 'live' };
+    case 'purchasing':
+      return { scope: 'purchasing', viewMode: 'live' };
+    case 'sales':
+      return { scope: 'sales', viewMode: 'live' };
+    case 'stock':
+      return { scope: 'inventory', viewMode: 'live' };
+    case 'assets':
+      return { scope: 'assets', viewMode: 'live' };
+    case 'bi':
+    default:
+      return null;
+  }
+}
+
+function mapBiScopeToErpTab(scope: UnifiedBiScope): ErpModuleTab {
+  switch (scope) {
+    case 'accounting':
+      return 'finance';
+    case 'purchasing':
+      return 'purchasing';
+    case 'sales':
+      return 'sales';
+    case 'inventory':
+      return 'stock';
+    case 'assets':
+      return 'assets';
+    case 'production':
+    case 'overview':
+    default:
+      return 'bi';
+  }
+}
 
 interface ErpStockItem {
   code: string;
@@ -172,6 +201,7 @@ interface ErpStockViewProps {
   isSystemAdmin?: boolean;
   directory: DirectoryMember[];
   activeModuleExternal?: ErpModuleTab;
+  erpNavNonce?: number;
   onActiveModuleChange?: (mod: ErpModuleTab) => void;
   onAskAiQuestion: (question: string) => void;
   pendingSummary?: PendingTransactionsSummaryResponse | null;
@@ -269,6 +299,7 @@ export function ErpStockView({
   isSystemAdmin,
   directory,
   activeModuleExternal,
+  erpNavNonce = 0,
   onActiveModuleChange,
   onAskAiQuestion,
   pendingSummary,
@@ -294,14 +325,24 @@ export function ErpStockView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [setupMode, setSetupMode] = useState<'bridge' | 'direct' | 'accurate'>('bridge');
-  const [internalModule, setInternalModule] = useState<ErpModuleTab>(
-    activeModuleExternal || 'bi'
-  );
-  const activeModule = activeModuleExternal ?? internalModule;
-  const setActiveModule = (mod: ErpModuleTab) => {
-    setInternalModule(mod);
-    onActiveModuleChange?.(mod);
-  };
+  const [biNavRequest, setBiNavRequest] = useState<{
+    scope: UnifiedBiScope;
+    viewMode: UnifiedBiViewMode;
+    nonce: number;
+  } | null>(() => {
+    const mapped = activeModuleExternal ? mapErpTabToBiNav(activeModuleExternal) : null;
+    return mapped ? { ...mapped, nonce: erpNavNonce } : null;
+  });
+  const lastHandledNonceRef = useRef<number>(erpNavNonce);
+
+  useEffect(() => {
+    if (erpNavNonce === lastHandledNonceRef.current) return;
+    lastHandledNonceRef.current = erpNavNonce;
+    const mapped = activeModuleExternal ? mapErpTabToBiNav(activeModuleExternal) : null;
+    if (mapped) {
+      setBiNavRequest({ ...mapped, nonce: erpNavNonce });
+    }
+  }, [activeModuleExternal, erpNavNonce]);
 
   const [stockViewMode, setStockViewMode] = useState<'table' | 'map' | 'settings'>('table');
   const [hiddenWarehousesFromMap, setHiddenWarehousesFromMap] = useState<Set<string>>(
@@ -761,109 +802,123 @@ export function ErpStockView({
 
   const isDetailVisible = Boolean(selectedCategory || appliedSearch || warehouseFilter);
 
-  const allModuleTabs: { id: ErpModuleTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'bi', label: t('menu.erpBi'), icon: <PieChart className="w-3.5 h-3.5" /> },
-    { id: 'finance', label: t('menu.erpFinance'), icon: <Landmark className="w-3.5 h-3.5" /> },
-    { id: 'purchasing', label: t('menu.erpPurchasing'), icon: <ShoppingCart className="w-3.5 h-3.5" /> },
-    { id: 'sales', label: t('menu.erpSales'), icon: <TrendingUp className="w-3.5 h-3.5" /> },
-    { id: 'stock', label: t('menu.erpStock'), icon: <Package className="w-3.5 h-3.5" /> },
-    { id: 'assets', label: t('menu.erpAssets'), icon: <Building2 className="w-3.5 h-3.5" /> },
-  ];
+  const hasAnyErpAccess = !rbacPermissions || canAccessAnyErpModule(rbacPermissions);
 
-  const moduleTabs = rbacPermissions
-    ? allModuleTabs.filter((tab) =>
-        hasMenuPermission(rbacPermissions, ERP_TAB_MENU_ID[tab.id], 'view')
-      )
-    : allModuleTabs;
-
-  const isActiveModuleAllowed =
-    !rbacPermissions || hasMenuPermission(rbacPermissions, ERP_TAB_MENU_ID[activeModule], 'view');
-
-  if (rbacPermissions && moduleTabs.length === 0) {
-    return <AccessDeniedView menuLabel="ERP Live" />;
+  if (!hasAnyErpAccess) {
+    return <AccessDeniedView menuLabel={tr('ERP Live & BI', 'ERP Live & BI', 'ERP Live・BI')} />;
   }
 
-  return (
-    <div className="max-w-[1400px] mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold text-[var(--text)]">
-            {t('erp.title')}
-          </h1>
-          <div className="w-10 h-[3px] rounded-full bg-[var(--accent)]" aria-hidden="true" />
-          <p className="text-xs sm:text-sm text-[var(--text-muted)] pt-0.5 max-w-3xl">
-            {t('erp.subtitle')}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* [ACCESS-CONTROL] Switcher Mode Demo Lokal <-> ERP Live & Unduh Bridge HANYA tampil untuk username 'administrator' */}
-          {canManageConnection && status?.mode === 'demo' && (
-            <button
-              type="button"
-              disabled={switchingDemoMode || loadingStatus}
-              onClick={() => void handleDemoModeAction({ enabled: false })}
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {switchingDemoMode ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Database className="w-3.5 h-3.5" />
-              )}
-              <span>{tr('Aktifkan Mode Live', 'Switch to Live Mode', '本番モードを有効化')}</span>
-            </button>
+  const headerActionButtons = (
+    <>
+      {/* [ACCESS-CONTROL] Switcher Mode Demo Lokal <-> ERP Live & Unduh Bridge HANYA tampil untuk username 'administrator' */}
+      {canManageConnection && status?.mode === 'demo' && (
+        <button
+          type="button"
+          disabled={switchingDemoMode || loadingStatus}
+          onClick={() => void handleDemoModeAction({ enabled: false })}
+          className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {switchingDemoMode ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Database className="w-3.5 h-3.5" />
           )}
-          {canManageConnection && status?.mode !== 'demo' && (
-            <>
-              <button
-                type="button"
-                disabled={switchingDemoMode || loadingStatus}
-                onClick={() => void handleDemoModeAction({ enabled: true })}
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {switchingDemoMode ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Database className="w-3.5 h-3.5" />
-                )}
-                <span>{tr('Aktifkan Mode Demo', 'Enable Demo Mode', 'デモモードを有効化')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={downloadBridgeScript}
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t('erp.downloadBridge')}</span>
-              </button>
-            </>
-          )}
-          {activeModule === 'stock' && stockViewMode === 'table' && isDetailVisible && sortedItems.length > 0 && (
-            <button
-              type="button"
-              onClick={() => downloadStockCsv(sortedItems, selectedCategory || undefined)}
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{t('common.exportCsv')}</span>
-            </button>
-          )}
+          <span>{tr('Aktifkan Mode Live', 'Switch to Live Mode', '本番モードを有効化')}</span>
+        </button>
+      )}
+      {canManageConnection && status?.mode !== 'demo' && (
+        <>
           <button
             type="button"
-            disabled={loadingStatus || loadingStock}
-            onClick={() => void checkStatus(true)}
-            className="inline-flex items-center gap-1.5 h-10 px-4 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            disabled={switchingDemoMode || loadingStatus}
+            onClick={() => void handleDemoModeAction({ enabled: true })}
+            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {loadingStatus || loadingStock ? (
+            {switchingDemoMode ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
+              <Database className="w-3.5 h-3.5" />
             )}
-            <span>{t('erp.testConnection')}</span>
+            <span>{tr('Aktifkan Mode Demo', 'Enable Demo Mode', 'デモモードを有効化')}</span>
           </button>
+          <button
+            type="button"
+            onClick={downloadBridgeScript}
+            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--text-muted)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t('erp.downloadBridge')}</span>
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        disabled={loadingStatus || loadingStock}
+        onClick={() => void checkStatus(true)}
+        className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+      >
+        {loadingStatus || loadingStock ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <RefreshCw className="w-3.5 h-3.5" />
+        )}
+        <span>{t('erp.testConnection')}</span>
+      </button>
+    </>
+  );
+
+  const inlineConnectionStatus = status?.connected ? (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span className="inline-flex items-center gap-1 font-semibold text-[var(--success)]">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">
+          {status.mode === 'demo'
+            ? tr('Mode Demo Lokal', 'Local Demo Mode', 'ローカルデモ')
+            : status.mode === 'accurate'
+              ? tr('Accurate Online API', 'Accurate Online API', 'Accurate Online API')
+              : status.mode === 'bridge'
+                ? t('erp.connectedBridge')
+                : t('erp.connectedDirect')}
+        </span>
+      </span>
+      {typeof status.latencyMs === 'number' && (
+        <span className="font-mono tabular-nums text-[11px]">
+          {formatNumber(status.latencyMs)} ms
+        </span>
+      )}
+      {status.mode === 'bridge' && status.bridgeVersion && (
+        <span className="font-mono text-[11px] text-[var(--text-subtle)]">
+          Bridge v{status.bridgeVersion}
+        </span>
+      )}
+    </span>
+  ) : null;
+
+  return (
+    <div className="max-w-[1400px] mx-auto p-4 sm:p-5 lg:p-6 space-y-4">
+      {/* Standalone Page Header ONLY when still checking or disconnected (when connected, header is unified inside BI Hub) */}
+      {!status?.connected && (
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl font-bold text-[var(--text)]">
+              {tr(
+                'ERP Live & Business Intelligence',
+                'ERP Live & Business Intelligence',
+                'ERP Live・ビジネスインテリジェンス'
+              )}
+            </h1>
+            <div className="w-10 h-[3px] rounded-full bg-[var(--accent)]" aria-hidden="true" />
+            <p className="text-xs sm:text-sm text-[var(--text-muted)] pt-0.5 max-w-3xl">
+              {tr(
+                'Seluruh analitik KPI Business Intelligence dan data operasional ERP Live terangkum dalam satu pusat kendali.',
+                'All Business Intelligence KPI analytics and live ERP operational data unified in one workspace.',
+                'BI分析とERPライブデータを1つの画面に統合しました。'
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">{headerActionButtons}</div>
         </div>
-      </div>
+      )}
 
       {errorMsg && !isAccessDeniedError(errorMsg) && (
         <div className="bg-[var(--danger)]/10 border border-[var(--danger)]/35 rounded-xl px-4 py-3 text-xs text-[var(--danger)] flex items-center justify-between gap-3">
@@ -885,75 +940,6 @@ export function ErpStockView({
         </div>
       ) : status?.connected ? (
         <>
-          {/* Connection Verified Strip + Module Switcher */}
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl lg:rounded-xl px-3.5 py-2.5 lg:px-4 lg:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 lg:gap-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between lg:justify-start gap-x-4 gap-y-1 text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--success)]">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {status.mode === 'demo'
-                    ? tr(
-                        'Terhubung (Mode Demo Lokal — Tanpa Bridge)',
-                        'Connected (Embedded Local Demo — No Bridge)',
-                        '接続済み（ローカルデモ・ブリッジ不要）'
-                      )
-                    : status.mode === 'accurate'
-                      ? tr(
-                          'Terhubung (Accurate Online API)',
-                          'Connected (Accurate Online API)',
-                          '接続済み (Accurate Online API)'
-                        )
-                      : status.mode === 'bridge'
-                        ? t('erp.connectedBridge')
-                        : t('erp.connectedDirect')}
-                </span>
-              </span>
-              {typeof status.latencyMs === 'number' && (
-                <span className="font-mono tabular-nums text-[11px]">{formatNumber(status.latencyMs)} ms</span>
-              )}
-              {status.mode === 'bridge' && status.bridgeVersion && (
-                <span className="font-mono text-[11px] text-[var(--text-subtle)]">
-                  Bridge v{status.bridgeVersion}
-                </span>
-              )}
-            </div>
-
-            <div className="flex lg:inline-flex items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-xl lg:rounded-lg overflow-x-auto no-scrollbar lg:flex-wrap -mx-0.5 px-1">
-              {moduleTabs.map((tab) => {
-                const modPendingCount =
-                  tab.id === 'sales'
-                    ? pendingSummary?.byModule?.sales?.count || 0
-                    : tab.id === 'purchasing'
-                      ? pendingSummary?.byModule?.purchasing?.count || 0
-                      : 0;
-                const modUrgency =
-                  tab.id === 'sales'
-                    ? pendingSummary?.byModule?.sales?.highestUrgency || null
-                    : tab.id === 'purchasing'
-                      ? pendingSummary?.byModule?.purchasing?.highestUrgency || null
-                      : null;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveModule(tab.id)}
-                    className={`min-h-[38px] lg:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 lg:py-1.5 text-xs font-semibold rounded-lg lg:rounded-md active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                      activeModule === tab.id
-                        ? 'bg-[var(--accent)] text-[var(--on-accent)] shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)]'
-                    }`}
-                  >
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                    {modPendingCount > 0 && (
-                      <PendingCountBadge count={modPendingCount} urgency={modUrgency} />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           {/* Bridge Version Update Notice (Administrator only, when local bridge is outdated) */}
           {status.mode === 'bridge' && status.bridgeUpdateAvailable && canManageConnection && (
             <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-950 dark:text-amber-200">
@@ -987,102 +973,76 @@ export function ErpStockView({
             </div>
           )}
 
-          {!isActiveModuleAllowed ? (
-            <AccessDeniedView
-              menuLabel={allModuleTabs.find((m) => m.id === activeModule)?.label || 'Modul ERP'}
-              onGoHome={() => {
-                if (moduleTabs[0]) setActiveModule(moduleTabs[0].id);
-              }}
-            />
-          ) : activeModule === 'assets' ? (
-            <ErpAssetsPanel
-              idToken={idToken}
-              onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={adminDownloadBridge}
-            />
-          ) : activeModule === 'finance' ? (
-            <ErpFinancePanel
-              idToken={idToken}
-              onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={adminDownloadBridge}
-            />
-          ) : activeModule === 'purchasing' ? (
-            <ErpPurchasingPanel
-              idToken={idToken}
-              onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={adminDownloadBridge}
-              onInspectErp={setInspectTarget}
-              pendingSummary={pendingSummary}
-              pendingNavTarget={pendingNavTarget}
-              onClearPendingNav={onClearPendingNav}
-            />
-          ) : activeModule === 'bi' ? (
-            <ErpBusinessIntelligencePanel
-              idToken={idToken}
-              onDownloadBridge={adminDownloadBridge}
-              rbacPermissions={rbacPermissions}
-              pinnedCharts={pinnedCharts}
-              onPinChart={onPinChart}
-              onOpenDashboard={onOpenDashboard}
-            />
-          ) : activeModule === 'sales' ? (
-            <ErpSalesPanel
-              idToken={idToken}
-              user={user}
-              onAskAiQuestion={onAskAiQuestion}
-              onDownloadBridge={adminDownloadBridge}
-              onInspectErp={setInspectTarget}
-              pendingSummary={pendingSummary}
-              pendingNavTarget={pendingNavTarget}
-              onClearPendingNav={onClearPendingNav}
-            />
-          ) : !stockData ? (
-            loadingStock ? (
-              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-[var(--text-muted)]">
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
-                <span>
-                  {tr(
-                    'Memuat data stok gudang dari ERP...',
-                    'Loading warehouse stock data from ERP...',
-                    'ERPから倉庫在庫データを読み込み中...'
-                  )}
-                </span>
-              </div>
-            ) : !canViewStock || isAccessDeniedError(errorMsg) ? (
-              <AccessDeniedView compact menuLabel={t('menu.erpStock')} />
-            ) : (
-              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-6 text-center space-y-3">
-                <p className="text-xs text-[var(--text-muted)]">
-                  {errorMsg ||
-                    tr(
-                      'Data stok gudang belum dapat dimuat.',
-                      'Warehouse stock data could not be loaded.',
-                      '倉庫在庫データを読み込めませんでした。'
-                    )}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void fetchStock({ refresh: true })}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{tr('Coba Muat Ulang', 'Retry Loading', '再読み込み')}</span>
-                </button>
-              </div>
-            )
-          ) : (
-            <>
-              {/* Stock Mode Switcher */}
-              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                <div
-                  className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-lg"
-                  role="tablist"
-                  aria-label={tr(
-                    'Mode Tampilan Stok Gudang',
-                    'Warehouse Stock View Mode',
-                    '倉庫在庫表示モード'
-                  )}
-                >
+          {/* Unified Business Intelligence & Live ERP Hub (Single Top Header + All Modules) */}
+          <ErpBusinessIntelligencePanel
+            idToken={idToken}
+            user={user}
+            onAskAiQuestion={onAskAiQuestion}
+            onDownloadBridge={adminDownloadBridge}
+            onInspectErp={setInspectTarget}
+            pendingSummary={pendingSummary}
+            pendingNavTarget={pendingNavTarget}
+            onClearPendingNav={onClearPendingNav}
+            rbacPermissions={rbacPermissions}
+            pinnedCharts={pinnedCharts}
+            onPinChart={onPinChart}
+            onOpenDashboard={onOpenDashboard}
+            headerStatus={inlineConnectionStatus}
+            headerActions={headerActionButtons}
+            externalScope={biNavRequest?.scope}
+            externalViewMode={biNavRequest?.viewMode}
+            externalNavNonce={biNavRequest?.nonce}
+            onScopeChange={(scope) => {
+              onActiveModuleChange?.(mapBiScopeToErpTab(scope));
+            }}
+            renderInventoryLive={({ onOpenFinanceValuation }) =>
+              !stockData ? (
+                loadingStock ? (
+                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-[var(--text-muted)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                    <span>
+                      {tr(
+                        'Memuat data stok gudang dari ERP...',
+                        'Loading warehouse stock data from ERP...',
+                        'ERPから倉庫在庫データを読み込み中...'
+                      )}
+                    </span>
+                  </div>
+                ) : !canViewStock || isAccessDeniedError(errorMsg) ? (
+                  <AccessDeniedView compact menuLabel={t('menu.erpStock')} />
+                ) : (
+                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl p-6 text-center space-y-3">
+                    <p className="text-xs text-[var(--text-muted)]">
+                      {errorMsg ||
+                        tr(
+                          'Data stok gudang belum dapat dimuat.',
+                          'Warehouse stock data could not be loaded.',
+                          '倉庫在庫データを読み込めませんでした。'
+                        )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void fetchStock({ refresh: true })}
+                      className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{tr('Coba Muat Ulang', 'Retry Loading', '再読み込み')}</span>
+                    </button>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-4">
+                  {/* Stock Mode Switcher + Export CSV */}
+                  <div className="bg-[var(--surface)] border border-[var(--border)] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div
+                      className="inline-flex flex-wrap items-center gap-1 p-1 bg-[var(--bg)] border border-[var(--border)] rounded-lg"
+                      role="tablist"
+                      aria-label={tr(
+                        'Mode Tampilan Stok Gudang',
+                        'Warehouse Stock View Mode',
+                        '倉庫在庫表示モード'
+                      )}
+                    >
                   <button
                     type="button"
                     role="tab"
@@ -1127,25 +1087,37 @@ export function ErpStockView({
                   </button>
                 </div>
 
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  {stockViewMode === 'table'
-                    ? tr(
-                        'Tampilan daftar stok aktif per kategori & gudang (read-only ERP).',
-                        'Active stock view by category & warehouse (read-only ERP).',
-                        'カテゴリ・倉庫別の有効在庫一覧（ERP読み取り専用）。'
-                      )
-                    : stockViewMode === 'map'
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {stockViewMode === 'table'
                       ? tr(
-                          'Visualisasi denah rak & okupansi kapasitas seluruh gudang ERP yang diaktifkan.',
-                          'Rack layout visualization & capacity occupancy across active ERP warehouses.',
-                          '有効な全ERP倉庫のラック配置と収容率を可視化します。'
+                          'Tampilan daftar stok aktif per kategori & gudang (read-only ERP).',
+                          'Active stock view by category & warehouse (read-only ERP).',
+                          'カテゴリ・倉庫別の有効在庫一覧（ERP読み取り専用）。'
                         )
-                      : tr(
-                          'Kelola visibilitas seluruh gudang ERP, struktur area/rak, kapasitas maks, dan threshold warna.',
-                          'Manage warehouse visibility, rack/area structure, max capacity, and color thresholds.',
-                          '倉庫の表示設定、エリア・ラック構成、最大収容量、色分けしきい値を管理します。'
-                        )}
-                </p>
+                      : stockViewMode === 'map'
+                        ? tr(
+                            'Visualisasi denah rak & okupansi kapasitas seluruh gudang ERP yang diaktifkan.',
+                            'Rack layout visualization & capacity occupancy across active ERP warehouses.',
+                            '有効な全ERP倉庫のラック配置と収容率を可視化します。'
+                          )
+                        : tr(
+                            'Kelola visibilitas seluruh gudang ERP, struktur area/rak, kapasitas maks, dan threshold warna.',
+                            'Manage warehouse visibility, rack/area structure, max capacity, and color thresholds.',
+                            '倉庫の表示設定、エリア・ラック構成、最大収容量、色分けしきい値を管理します。'
+                          )}
+                  </p>
+                  {stockViewMode === 'table' && isDetailVisible && sortedItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => downloadStockCsv(sortedItems, selectedCategory || undefined)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{t('common.exportCsv')}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {stockViewMode === 'map' || stockViewMode === 'settings' ? (
@@ -1208,7 +1180,7 @@ export function ErpStockView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveModule('finance')}
+                    onClick={onOpenFinanceValuation}
                     className="h-8 px-2.5 rounded-lg text-[11px] font-semibold bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--accent)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {t('erp.openValuationLink')}
@@ -1800,8 +1772,10 @@ export function ErpStockView({
               </div>
                 </>
               )}
-            </>
-          )}
+                </div>
+              )
+            }
+          />
         </>
       ) : !canManageConnection ? (
         /* [ACCESS-CONTROL] Non-Administrator saat database tidak terkoneksi:

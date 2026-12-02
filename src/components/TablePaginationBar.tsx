@@ -163,6 +163,9 @@ export function useTablePagination<T>(
   const totalPages = limitEnabled ? Math.max(1, Math.ceil(totalItems / effectivePageSize)) : 1;
   const safePage = Math.max(1, Math.min(page, totalPages));
 
+  const totalPagesRef = useRef<number>(totalPages);
+  totalPagesRef.current = totalPages;
+
   // Keep page within valid range when data shrinks
   useEffect(() => {
     if (page !== safePage) {
@@ -170,13 +173,10 @@ export function useTablePagination<T>(
     }
   }, [page, safePage]);
 
-  const setPage = useCallback(
-    (next: number) => {
-      const clamped = Math.max(1, Math.min(totalPages, Math.round(next || 1)));
-      setPageState(clamped);
-    },
-    [totalPages]
-  );
+  const setPage = useCallback((next: number) => {
+    const clamped = Math.max(1, Math.min(totalPagesRef.current, Math.round(next || 1)));
+    setPageState(clamped);
+  }, []);
 
   const setPageSize = useCallback(
     (nextSize: number) => {
