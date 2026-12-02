@@ -46,6 +46,8 @@ import {
   MobileBottomNav,
   MobileBottomSheet,
   MobileTopBar,
+  type MobileErpQuickModule,
+  type MobileNavGroupKey,
   type MobileNavItem,
 } from './components/MobileAppShell';
 import { NotificationCenterView } from './components/NotificationCenterView';
@@ -1117,19 +1119,144 @@ function SopBrainApp() {
     admin: tr('Admin', 'Admin', '管理'),
   };
 
+  const mobileItemMetaByView: Record<
+    ActiveView,
+    {
+      description: string;
+      tone: MobileNavItem['tone'];
+      keywords: string;
+    }
+  > = {
+    dashboard: {
+      description: tr('Ringkasan eksekutif & KPI', 'Executive overview & KPIs', '経営サマリー・KPI'),
+      tone: 'accent',
+      keywords: 'dashboard beranda home kpi ringkasan omzet',
+    },
+    'erp-stock': {
+      description: tr('Analitik BI & transaksi live', 'BI analytics & live ERP', 'BI分析・ERPライブ'),
+      tone: 'accent',
+      keywords: 'erp bi finance sales purchasing stock inventory assets',
+    },
+    chat: {
+      description: tr('Tanya AI SOP & data ERP', 'Ask AI about SOP & ERP', 'AIアシスタント'),
+      tone: 'accent',
+      keywords: 'ai chat tanya asisten sop erp',
+    },
+    notifications: {
+      description: tr('Peringatan, email & WA', 'Alerts, email & WhatsApp', '通知・リマインダー'),
+      tone: 'warning',
+      keywords: 'notifikasi alerts email whatsapp reminder',
+    },
+    assets: {
+      description: tr('Jadwal perawatan & servis', 'Maintenance & service schedules', '設備保全スケジュール'),
+      tone: 'warning',
+      keywords: 'aset maintenance perawatan servis mesin kendaraan',
+    },
+    repository: {
+      description: tr('Dokumen & prosedur standar', 'Standard operating procedures', 'SOP標準手順書'),
+      tone: 'info',
+      keywords: 'sop dokumen prosedur manual repository',
+    },
+    'sop-compliance': {
+      description: tr('Audit kepatuhan SOP-to-ERP', 'SOP-to-ERP compliance guard', 'コンプライアンス監視'),
+      tone: 'success',
+      keywords: 'guard compliance kepatuhan audit pelanggaran',
+    },
+    meetings: {
+      description: tr('Agenda rapat & notulensi', 'Meeting schedule & minutes', '会議・議事録'),
+      tone: 'info',
+      keywords: 'meeting rapat agenda jadwal notulen',
+    },
+    'ai-studio': {
+      description: tr('Buat & susun SOP otomatis', 'Draft & structure SOPs with AI', 'AI SOP作成'),
+      tone: 'accent',
+      keywords: 'ai studio buat sop generator draft',
+    },
+    'user-login': {
+      description: tr('Kelola akun, divisi & akses login', 'Manage user accounts & login access', 'ユーザー・ログイン管理'),
+      tone: 'neutral',
+      keywords: 'pengguna user akun login karyawan staff',
+    },
+    'user-role': {
+      description: tr('Atur hak akses menu & notifikasi', 'Configure menu & alert permissions', 'ロール・権限設定'),
+      tone: 'neutral',
+      keywords: 'role hak akses rbac permission izin menu',
+    },
+    admin: {
+      description: tr('Log audit & pengaturan sistem', 'Audit logs & system settings', '管理パネル・監査ログ'),
+      tone: 'neutral',
+      keywords: 'admin panel audit log pengaturan sistem',
+    },
+  };
+
   const allMobileNavItems: MobileNavItem[] = navGroups.flatMap((grp) =>
     grp.items
       .filter((item) => item.visible)
-      .map((item) => ({
-        id: item.id,
-        label: item.label,
-        shortLabel: mobileShortLabelByView[item.id] || item.label,
-        icon: item.icon,
-        badgeCount: item.isErpHub ? pendingTxCount : item.count,
-        badgeUrgency: item.isErpHub ? pendingSummary?.highestUrgency : null,
-        highlight: item.id === 'chat',
-      }))
+      .map((item) => {
+        const meta = mobileItemMetaByView[item.id];
+        // Keep badges strictly actionable (avoid noisy pinned chart count on Beranda)
+        const mobileBadgeCount =
+          item.id === 'dashboard'
+            ? undefined
+            : item.isErpHub
+              ? pendingTxCount
+              : item.count;
+        const mobileBadgeUrgency: PendingUrgencyLevel | null | undefined = item.isErpHub
+          ? pendingSummary?.highestUrgency
+          : item.id === 'assets' && urgentMaintenanceCount > 0
+            ? 'overdue'
+            : item.id === 'sop-compliance' && complianceViolationCount > 0
+              ? 'warning'
+              : null;
+
+        return {
+          id: item.id,
+          label: item.label,
+          shortLabel: mobileShortLabelByView[item.id] || item.label,
+          description: meta?.description,
+          groupKey: grp.key as MobileNavGroupKey,
+          icon: item.icon,
+          badgeCount: mobileBadgeCount,
+          badgeUrgency: mobileBadgeUrgency,
+          highlight: item.id === 'chat',
+          tone: meta?.tone || 'neutral',
+          keywords: meta?.keywords,
+        };
+      })
   );
+
+  // 1-tap ERP module shortcuts inside Mobile Menu Sheet (strictly filtered by RBAC)
+  const mobileErpQuickModules: MobileErpQuickModule[] = [
+    ...(canViewMenu('erp_finance') || canViewMenu('erp_bi')
+      ? [{ id: 'finance' as const, label: tr('Keuangan', 'Finance', '財務') }]
+      : []),
+    ...(canViewMenu('erp_sales') || canViewMenu('erp_bi')
+      ? [
+          {
+            id: 'sales' as const,
+            label: tr('Penjualan', 'Sales', '販売'),
+            badgeCount: pendingSummary?.byModule?.sales?.count || 0,
+            badgeUrgency: pendingSummary?.byModule?.sales?.highestUrgency || null,
+          },
+        ]
+      : []),
+    ...(canViewMenu('erp_purchasing') || canViewMenu('erp_bi')
+      ? [
+          {
+            id: 'purchasing' as const,
+            label: tr('Pembelian', 'Purchasing', '購買'),
+            badgeCount: pendingSummary?.byModule?.purchasing?.count || 0,
+            badgeUrgency: pendingSummary?.byModule?.purchasing?.highestUrgency || null,
+          },
+        ]
+      : []),
+    ...(canViewMenu('erp_stock') || canViewMenu('erp_bi')
+      ? [{ id: 'stock' as const, label: tr('Stok', 'Stock', '在庫') }]
+      : []),
+    ...(canViewMenu('erp_assets')
+      ? [{ id: 'assets' as const, label: tr('Aset', 'Assets', '資産') }]
+      : []),
+  ];
 
   // Pick up to 4 ergonomic primary tabs for the mobile bottom bar in priority order
   const primaryTabPriority: ActiveView[] = [
@@ -1149,9 +1276,12 @@ function SopBrainApp() {
   }
   const bottomTabIds = new Set(mobileBottomTabs.map((tab) => tab.id));
   const isMoreTabActive = mobileMenuOpen || !bottomTabIds.has(activeView);
-  const moreTabBadgeCount = allMobileNavItems
-    .filter((item) => !bottomTabIds.has(item.id) && item.id !== 'notifications')
-    .reduce((sum, item) => sum + (item.badgeCount || 0), 0);
+  // Keep bottom "Menu" tab badge calm & actionable (urgent maintenance + active meeting reminders only, not huge static rule totals)
+  const moreTabBadgeCount =
+    (!bottomTabIds.has('assets') && canViewMenu('assets_maint') ? urgentMaintenanceCount : 0) +
+    (!bottomTabIds.has('meetings') && canViewMenu('meetings') ? activeReminders.length : 0);
+  const moreTabBadgeUrgency: PendingUrgencyLevel | null =
+    !bottomTabIds.has('assets') && urgentMaintenanceCount > 0 ? 'overdue' : null;
 
   const mobileHeaderSubtitle =
     activeView === 'erp-stock'
@@ -1344,6 +1474,12 @@ function SopBrainApp() {
             } else {
               setMobileMenuOpen(true);
             }
+          }}
+          onOpenSearch={() => {
+            setMobileAccountOpen(false);
+            setMobileMenuOpen(false);
+            setMobileNotifOpen(false);
+            setGlobalSearchOpen(true);
           }}
           onOpenNotifications={() => {
             setMobileAccountOpen(false);
@@ -2076,6 +2212,7 @@ function SopBrainApp() {
         activeView={activeView}
         isMoreActive={isMoreTabActive}
         moreBadgeCount={moreTabBadgeCount}
+        moreBadgeUrgency={moreTabBadgeUrgency}
         onSelectTab={(viewId) => {
           setMobileMenuOpen(false);
           setMobileNotifOpen(false);
@@ -2094,13 +2231,23 @@ function SopBrainApp() {
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
         activeView={activeView}
+        activeErpModule={activeErpModule}
         allItems={allMobileNavItems}
         canViewErp={canViewAnyErp}
+        erpQuickModules={mobileErpQuickModules}
         erpPendingCount={pendingTxCount}
         erpPendingUrgency={pendingSummary?.highestUrgency}
         erpPendingLoading={pendingLoading && !pendingSummary}
         onSelectView={(viewId) => {
           setActiveView(viewId as ActiveView);
+        }}
+        onSelectErpModule={(moduleId) => {
+          setActiveErpModule(moduleId);
+          setErpNavNonce((n) => n + 1);
+          setActiveView('erp-stock');
+        }}
+        onOpenGlobalSearch={() => {
+          setGlobalSearchOpen(true);
         }}
       />
 

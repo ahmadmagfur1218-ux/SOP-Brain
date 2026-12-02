@@ -263,11 +263,11 @@ html.theme-transitioning *::after {
 }
 
 .animate-sheet-up {
-  animation: pwaSheetSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: pwaSheetSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-backdrop-in {
-  animation: pwaFadeIn 180ms ease-out both;
+  animation: pwaFadeIn 160ms ease-out both;
 }
 
 /* Subtle custom scrollbars for enterprise dark/light tables & sidebars */
