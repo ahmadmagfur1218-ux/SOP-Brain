@@ -7986,11 +7986,13 @@ export async function queryErpExecutivePulse(opts?: {
   includeSales?: boolean;
   includePurchasing?: boolean;
   includeStock?: boolean;
+  period?: 'active' | 'this_month';
 }): Promise<ErpExecutivePulseResult> {
   const includeSales = opts?.includeSales !== false;
   const includePurchasing = opts?.includePurchasing !== false;
   const includeStock = opts?.includeStock !== false;
-  const cacheKey = `pulse:${includeSales ? 1 : 0}:${includePurchasing ? 1 : 0}:${includeStock ? 1 : 0}`;
+  const period: 'active' | 'this_month' = opts?.period === 'active' ? 'active' : 'this_month';
+  const cacheKey = `pulse:${period}:${includeSales ? 1 : 0}:${includePurchasing ? 1 : 0}:${includeStock ? 1 : 0}`;
 
   if (!opts?.bypassCache) {
     const cached = executivePulseCache.get(cacheKey);
@@ -8003,19 +8005,32 @@ export async function queryErpExecutivePulse(opts?: {
   const pad = (n: number) => String(n).padStart(2, '0');
   const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const monthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
-  const effectiveFrom = monthStart >= ACTIVE_ERP_CUTOFF_DATE ? monthStart : ACTIVE_ERP_CUTOFF_DATE;
+  const effectiveFrom =
+    period === 'this_month'
+      ? monthStart >= ACTIVE_ERP_CUTOFF_DATE
+        ? monthStart
+        : ACTIVE_ERP_CUTOFF_DATE
+      : ACTIVE_ERP_CUTOFF_DATE;
+  const effectiveTo = period === 'this_month' ? todayStr : '';
+  const periodLabel =
+    period === 'this_month'
+      ? `${effectiveFrom} → ${effectiveTo}`
+      : `≥ ${effectiveFrom} (Aktif)`;
 
   const bridgeCfg = getErpBridgeConfig();
-  if (bridgeCfg.configured) {
+  if (bridgeCfg.configured && !isEmbeddedDemoModeActive()) {
     try {
       const qs = new URLSearchParams();
       qs.set('dateFrom', effectiveFrom);
-      qs.set('dateTo', todayStr);
+      if (effectiveTo) qs.set('dateTo', effectiveTo);
       const native = await fetchErpBridgeJson<ErpExecutivePulseResult>(
         `/executive-pulse?${qs.toString()}`
       );
       const filtered: ErpExecutivePulseResult = {
         ...native,
+        periodLabel,
+        dateFrom: effectiveFrom,
+        dateTo: effectiveTo,
         sales: includeSales ? native.sales : null,
         purchasing: includePurchasing ? native.purchasing : null,
         stock: includeStock ? native.stock : null,
@@ -8027,13 +8042,13 @@ export async function queryErpExecutivePulse(opts?: {
     }
   }
 
-  // Fallback (works for both Direct MySQL and older bridge versions via existing endpoints)
+  // Fallback (works for Embedded Demo SQLite, Direct MySQL, and older bridge versions via existing endpoints)
   const [salesRes, purchRes, stockRes] = await Promise.allSettled([
     includeSales
-      ? queryErpSalesData({ dateFrom: effectiveFrom, dateTo: todayStr, limit: 15, bypassCache: opts?.bypassCache })
+      ? queryErpSalesData({ dateFrom: effectiveFrom, dateTo: effectiveTo, limit: 15, bypassCache: opts?.bypassCache })
       : Promise.resolve(null),
     includePurchasing
-      ? queryErpPurchasingData({ dateFrom: effectiveFrom, dateTo: todayStr, limit: 15, bypassCache: opts?.bypassCache })
+      ? queryErpPurchasingData({ dateFrom: effectiveFrom, dateTo: effectiveTo, limit: 15, bypassCache: opts?.bypassCache })
       : Promise.resolve(null),
     includeStock
       ? queryErpWarehouseStock({ summaryOnly: true, bypassCache: opts?.bypassCache })
@@ -8084,10 +8099,10 @@ export async function queryErpExecutivePulse(opts?: {
   const anyOk = Boolean(salesPulse || purchPulse || stockPulse);
   const result: ErpExecutivePulseResult = {
     connected: anyOk,
-    source: bridgeCfg.configured ? 'bridge_fallback' : 'mysql_direct',
-    periodLabel: `${effectiveFrom} → ${todayStr}`,
+    source: bridgeCfg.configured && !isEmbeddedDemoModeActive() ? 'bridge_fallback' : 'mysql_direct',
+    periodLabel,
     dateFrom: effectiveFrom,
-    dateTo: todayStr,
+    dateTo: effectiveTo,
     sales: salesPulse,
     purchasing: purchPulse,
     stock: stockPulse,

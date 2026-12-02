@@ -89,6 +89,10 @@ interface ExecutiveDashboardViewProps {
   onNavigateErpModule?: (module: 'stock' | 'sales' | 'purchasing') => void;
 }
 
+function fmtIdr(val: number): string {
+  return `Rp ${Math.round(val || 0).toLocaleString('id-ID')}`;
+}
+
 function fmtCompactIdr(val: number): string {
   const abs = Math.abs(val || 0);
   const sign = val < 0 ? '-' : '';
@@ -128,31 +132,38 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [erpPulse, setErpPulse] = useState<ExecutiveErpPulseData | null>(null);
   const [erpPulseLoading, setErpPulseLoading] = useState(false);
+  const [pulsePeriod, setPulsePeriod] = useState<'this_month' | 'active'>('this_month');
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const loadErpPulse = useCallback(
-    async (silent = false) => {
+    async (bypassCache = false, targetPeriod?: 'active' | 'this_month') => {
       if (!idToken) return;
-      if (!silent) setErpPulseLoading(true);
+      const effectivePeriod = targetPeriod || pulsePeriod;
+      if (!bypassCache) setErpPulseLoading(true);
       try {
         const freshToken = (await getFreshIdToken()) || idToken;
         if (!freshToken) return;
-        const data = await fetchApiJson<ExecutiveErpPulseData>('/api/erp/executive-pulse', {
-          headers: { Authorization: `Bearer ${freshToken}` },
-        });
+        const qs = new URLSearchParams({ period: effectivePeriod });
+        if (bypassCache) qs.set('refresh', '1');
+        const data = await fetchApiJson<ExecutiveErpPulseData>(
+          `/api/erp/executive-pulse?${qs.toString()}`,
+          {
+            headers: { Authorization: `Bearer ${freshToken}` },
+          }
+        );
         setErpPulse(data);
       } catch {
         // Silently degrade if ERP is not connected or user lacks ERP view access
       } finally {
-        if (!silent) setErpPulseLoading(false);
+        if (!bypassCache) setErpPulseLoading(false);
       }
     },
-    [idToken]
+    [idToken, pulsePeriod]
   );
 
   useEffect(() => {
-    void loadErpPulse(false);
-  }, [loadErpPulse]);
+    void loadErpPulse(false, pulsePeriod);
+  }, [loadErpPulse, pulsePeriod]);
 
   // Slideshow Deck Mode state
   const [deckIndex, setDeckIndex] = useState<number | null>(null);
@@ -568,13 +579,47 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigateView?.('erp-stock')}
-              className="text-xs font-semibold text-[var(--accent-text)] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
-            >
-              {tr('Buka ERP Live', 'Open ERP Live', 'ERPを開く')}
-            </button>
+            <div className="flex items-center gap-3">
+              <div
+                className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5 text-[11px] font-medium"
+                role="tablist"
+                aria-label={tr('Periode Ringkasan ERP', 'ERP Pulse Period', 'ERP集計期間')}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pulsePeriod === 'this_month'}
+                  onClick={() => setPulsePeriod('this_month')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    pulsePeriod === 'this_month'
+                      ? 'bg-[var(--accent)] text-[var(--on-accent)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {tr('Bulan Ini', 'This Month', '今月')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pulsePeriod === 'active'}
+                  onClick={() => setPulsePeriod('active')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    pulsePeriod === 'active'
+                      ? 'bg-[var(--accent)] text-[var(--on-accent)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {tr('≥ Mar 2026', '≥ Mar 2026', '2026年3月〜')}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateView?.('erp-stock')}
+                className="text-xs font-semibold text-[var(--accent-text)] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
+              >
+                {tr('Buka ERP Live', 'Open ERP Live', 'ERPを開く')}
+              </button>
+            </div>
           </div>
 
           {erpPulseLoading && !erpPulse ? (
@@ -600,13 +645,18 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--text-muted)] truncate">
-                    {tr('Omzet Penjualan', 'Sales Revenue', '売上高')}
+                    {pulsePeriod === 'active'
+                      ? tr('Omzet Penjualan (≥ Mar 2026)', 'Sales Revenue (≥ Mar 2026)', '売上高（2026年3月以降）')
+                      : tr('Omzet Penjualan (Bulan Ini)', 'Sales Revenue (This Month)', '売上高（今月）')}
                   </span>
                   <TrendingUp className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                 </div>
                 <div>
-                  <p className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-[var(--text)] leading-tight truncate">
-                    {erpPulse?.sales ? fmtCompactIdr(erpPulse.sales.revenue) : '—'}
+                  <p
+                    title={erpPulse?.sales ? fmtIdr(erpPulse.sales.revenue) : undefined}
+                    className="font-mono tabular-nums text-base sm:text-lg font-semibold text-[var(--text)] leading-tight truncate"
+                  >
+                    {erpPulse?.sales ? fmtIdr(erpPulse.sales.revenue) : '—'}
                   </p>
                   <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
                     <span className="truncate font-mono tabular-nums">
@@ -642,13 +692,14 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                 </div>
                 <div>
                   <p
-                    className={`font-mono tabular-nums text-lg sm:text-xl font-semibold leading-tight truncate ${
+                    title={erpPulse?.sales ? fmtIdr(erpPulse.sales.overdueAmount) : undefined}
+                    className={`font-mono tabular-nums text-base sm:text-lg font-semibold leading-tight truncate ${
                       (erpPulse?.sales?.overdueAmount || 0) > 0
                         ? 'text-rose-700 dark:text-rose-400'
                         : 'text-[var(--text)]'
                     }`}
                   >
-                    {erpPulse?.sales ? fmtCompactIdr(erpPulse.sales.overdueAmount) : '—'}
+                    {erpPulse?.sales ? fmtIdr(erpPulse.sales.overdueAmount) : '—'}
                   </p>
                   <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
                     <span className="truncate font-mono tabular-nums">
@@ -677,8 +728,11 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
                   <Wallet className="w-3.5 h-3.5 text-[var(--text-subtle)] group-hover:text-[var(--accent-text)] shrink-0" />
                 </div>
                 <div>
-                  <p className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-[var(--text)] leading-tight truncate">
-                    {erpPulse?.purchasing ? fmtCompactIdr(erpPulse.purchasing.apTotal) : '—'}
+                  <p
+                    title={erpPulse?.purchasing ? fmtIdr(erpPulse.purchasing.apTotal) : undefined}
+                    className="font-mono tabular-nums text-base sm:text-lg font-semibold text-[var(--text)] leading-tight truncate"
+                  >
+                    {erpPulse?.purchasing ? fmtIdr(erpPulse.purchasing.apTotal) : '—'}
                   </p>
                   <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px]">
                     <span

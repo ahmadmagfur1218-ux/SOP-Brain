@@ -5,6 +5,7 @@ import {
   BellRing,
   BookOpen,
   Calendar,
+  CalendarClock,
   Check,
   CheckCheck,
   CheckCircle2,
@@ -13,10 +14,12 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FlaskConical,
   Info,
   Loader2,
   Mail,
   MessageCircle,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -35,24 +38,31 @@ import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
 import {
   buildSystemReminderQueue,
+  createScheduledReminderApi,
   deleteEmployeeContact,
   deleteNotificationRecord,
+  deleteScheduledReminderApi,
   fetchEmployeeContacts,
   fetchErpEmployees,
   fetchNotificationChannelStatus,
+  fetchScheduledRemindersApi,
   isValidEmailClient,
   markAllNotificationsRead,
   markNotificationRead,
   normalizePhoneClient,
+  parseBulkContactsInput,
   resolveEmployeeContact,
+  runScheduledReminderNowApi,
   saveNotificationRecords,
   sendMultiChannelNotificationApi,
+  testNotificationGatewayApi,
   upsertEmployeeContact,
   type DispatchNotificationClientResponse,
   type SystemReminderItem,
 } from '../lib/notificationService';
 import type {
   AssetMaintenanceSchedule,
+  CalendarEventPayload,
   DirectoryMember,
   Division,
   EmployeeContactOverride,
@@ -67,6 +77,7 @@ import type {
   NotificationRecord,
   NotificationSourceType,
   ReminderComposeDraft,
+  ScheduledReminderJob,
   SopDocument,
   UserProfile,
 } from '../types/sop';
@@ -86,7 +97,7 @@ interface NotificationCenterViewProps {
   onNavigateSource?: (sourceType: NotificationSourceType, sourceId: string) => void;
 }
 
-type CenterTab = 'queue' | 'inbox' | 'employees' | 'history';
+type CenterTab = 'queue' | 'scheduled' | 'inbox' | 'employees' | 'history';
 
 interface EditableRecipient {
   key: string;
@@ -238,8 +249,21 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
   const [contactOverrides, setContactOverrides] = useState<EmployeeContactOverride[]>([]);
   const [overridesLoading, setOverridesLoading] = useState(false);
 
-  // Gateway readiness state
+  // Gateway readiness & scheduled auto-reminders state
   const [gatewayStatus, setGatewayStatus] = useState<NotificationChannelStatus | null>(null);
+  const [scheduledJobs, setScheduledJobs] = useState<ScheduledReminderJob[]>([]);
+  const [scheduledLoading, setScheduledLoading] = useState(false);
+  const [scheduledError, setScheduledError] = useState<string | null>(null);
+  const [scheduledActionId, setScheduledActionId] = useState<string | null>(null);
+  const [scheduledStatusFilter, setScheduledStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+
+  // Gateway Test-Send panel state
+  const [testEmail, setTestEmail] = useState(user.email || '');
+  const [testPhone, setTestPhone] = useState('');
+  const [testIncludeIcs, setTestIncludeIcs] = useState(true);
+  const [testRunning, setTestRunning] = useState(false);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<DispatchNotificationClientResponse | null>(null);
 
   // Compose & Dispatch Modal state
   const [composeOpen, setComposeOpen] = useState(false);
@@ -251,11 +275,26 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
   const [composeDueDate, setComposeDueDate] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeMessage, setComposeMessage] = useState('');
+  const [composeCalendarEvent, setComposeCalendarEvent] = useState<CalendarEventPayload | undefined>(undefined);
   const [channelInApp, setChannelInApp] = useState(true);
   const [channelEmail, setChannelEmail] = useState(true);
   const [channelWhatsapp, setChannelWhatsapp] = useState(true);
   const [composeRecipients, setComposeRecipients] = useState<EditableRecipient[]>([]);
   const [recipientPickerValue, setRecipientPickerValue] = useState('');
+  const [bulkInputText, setBulkInputText] = useState('');
+  const [bulkFeedback, setBulkFeedback] = useState<string | null>(null);
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [contactPickerSearch, setContactPickerSearch] = useState('');
+  const [composeDispatchMode, setComposeDispatchMode] = useState<'now' | 'schedule'>('now');
+  const [composeScheduleDate, setComposeScheduleDate] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60_000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [composeScheduleTime, setComposeScheduleTime] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60_000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+  const [composeScheduledSuccess, setComposeScheduledSuccess] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [dispatchResponse, setDispatchResponse] =
@@ -307,6 +346,22 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
     [idToken]
   );
 
+  const loadScheduledJobs = useCallback(async () => {
+    if (!idToken) return;
+    setScheduledLoading(true);
+    setScheduledError(null);
+    try {
+      const res = await fetchScheduledRemindersApi(idToken);
+      setScheduledJobs(res.jobs || []);
+    } catch (err) {
+      setScheduledError(
+        err instanceof Error ? err.message : 'Gagal memuat daftar jadwal notifikasi otomatis.'
+      );
+    } finally {
+      setScheduledLoading(false);
+    }
+  }, [idToken]);
+
   const loadOverridesAndGateway = useCallback(async () => {
     setOverridesLoading(true);
     try {
@@ -324,7 +379,8 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
   useEffect(() => {
     void loadOverridesAndGateway();
     void loadErpEmployeesData(false);
-  }, [loadErpEmployeesData, loadOverridesAndGateway]);
+    void loadScheduledJobs();
+  }, [loadErpEmployeesData, loadOverridesAndGateway, loadScheduledJobs]);
 
   const erpEmployees: ErpEmployeeRecord[] = useMemo(
     () =>
@@ -504,9 +560,16 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
       setComposeDueDate(draft.dueDate);
       setComposeSubject(draft.title);
       setComposeMessage(draft.message);
+      setComposeCalendarEvent(draft.calendarEvent);
       setChannelInApp(true);
       setChannelEmail(true);
       setChannelWhatsapp(true);
+      setBulkInputText('');
+      setBulkFeedback(null);
+      setContactPickerOpen(false);
+      setContactPickerSearch('');
+      setComposeDispatchMode('now');
+      setComposeScheduledSuccess(null);
       setSendError(null);
       setDispatchResponse(null);
 
@@ -540,6 +603,24 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
   }, [initialDraft, onClearInitialDraft, openComposeFromDraft]);
 
   const openComposeFromReminderItem = (item: SystemReminderItem) => {
+    let calendarEvent: CalendarEventPayload | undefined;
+    if (item.sourceType === 'MEETING' && item.sourceId) {
+      const mtg = meetings.find((m) => m.id === item.sourceId);
+      if (mtg && mtg.date) {
+        const start = new Date(`${mtg.date}T${mtg.startTime || '09:00'}:00`);
+        const end = new Date(`${mtg.date}T${mtg.endTime || '10:00'}:00`);
+        if (!Number.isNaN(start.getTime())) {
+          calendarEvent = {
+            title: mtg.title,
+            startIso: start.toISOString(),
+            endIso: !Number.isNaN(end.getTime()) && end.getTime() > start.getTime() ? end.toISOString() : undefined,
+            location: mtg.location || '',
+            description: mtg.description || '',
+            organizerName: mtg.organizerName || user.displayName,
+          };
+        }
+      }
+    }
     openComposeFromDraft({
       category: item.category,
       priority: item.priority,
@@ -549,6 +630,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
       dueDate: item.dueDate,
       title: item.title,
       message: item.defaultMessage,
+      calendarEvent,
       recipients: item.recipients.map((r) => ({
         uid: r.uid,
         name: r.name,
@@ -627,16 +709,338 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
     setRecipientPickerValue('');
   };
 
+  const isRecipientAlreadyAdded = (
+    list: EditableRecipient[],
+    candidate: { uid?: string; email?: string; phone?: string; erpCode?: string; name?: string }
+  ): boolean => {
+    const emailLower = String(candidate.email || '').trim().toLowerCase();
+    const phoneNorm = normalizePhoneClient(candidate.phone || '');
+    const codeLower = String(candidate.erpCode || '').trim().toLowerCase();
+    const uid = String(candidate.uid || '').trim();
+    const nameNorm = normalizeMatch(candidate.name || '');
+
+    return list.some((r) => {
+      if (uid && r.uid && r.uid === uid) return true;
+      if (emailLower && r.email.trim().toLowerCase() === emailLower) return true;
+      if (phoneNorm && normalizePhoneClient(r.phone) === phoneNorm) return true;
+      if (codeLower && codeLower !== '-' && r.erpCode.trim().toLowerCase() === codeLower) return true;
+      if (!emailLower && !phoneNorm && !uid && nameNorm && normalizeMatch(r.name) === nameNorm) return true;
+      return false;
+    });
+  };
+
+  const handleAddBulkContacts = () => {
+    setBulkFeedback(null);
+    if (!bulkInputText.trim()) return;
+    const { parsed, invalidTokens } = parseBulkContactsInput(bulkInputText);
+    if (parsed.length === 0) {
+      setBulkFeedback(
+        invalidTokens.length > 0
+          ? `Format tidak dikenali (${invalidTokens.slice(0, 3).join(', ')}). Gunakan email valid atau nomor WA (08xx / 628xx).`
+          : 'Masukkan alamat email atau nomor WhatsApp yang valid.'
+      );
+      return;
+    }
+
+    let addedCount = 0;
+    setComposeRecipients((prev) => {
+      const next = [...prev];
+      parsed.forEach((item, idx) => {
+        if (isRecipientAlreadyAdded(next, item)) return;
+        addedCount += 1;
+        next.push({
+          key: `bulk_${Date.now()}_${idx}_${item.email || item.phone}`,
+          uid: '',
+          name: item.name,
+          erpCode: '',
+          email: item.email,
+          phone: item.phone,
+        });
+      });
+      return next;
+    });
+
+    setBulkInputText('');
+    const parts: string[] = [];
+    if (addedCount > 0) parts.push(`${addedCount} kontak ditambahkan`);
+    else parts.push('Semua kontak yang dimasukkan sudah ada di daftar penerima');
+    if (invalidTokens.length > 0) {
+      parts.push(`${invalidTokens.length} tidak valid (${invalidTokens.slice(0, 2).join(', ')})`);
+    }
+    setBulkFeedback(parts.join(' · '));
+  };
+
+  const handleAddDivisionRecipients = (divisionName: string) => {
+    if (!divisionName) return;
+    const targetNorm = normalizeMatch(divisionName);
+    let addedCount = 0;
+
+    setComposeRecipients((prev) => {
+      const next = [...prev];
+      for (const emp of mergedEmployees) {
+        if (normalizeMatch(emp.division) !== targetNorm) continue;
+        if (!emp.email && !emp.phone) continue;
+        const cand = {
+          uid: emp.linkedUid,
+          name: emp.name,
+          erpCode: emp.code === '-' ? '' : emp.code,
+          email: emp.email,
+          phone: emp.phone,
+        };
+        if (isRecipientAlreadyAdded(next, cand)) continue;
+        addedCount += 1;
+        next.push({
+          key: `div_emp_${emp.rowKey}_${Date.now()}_${addedCount}`,
+          ...cand,
+        });
+      }
+      for (const dm of directory) {
+        if (normalizeMatch(dm.divisionName || '') !== targetNorm) continue;
+        const matched = resolveEmployeeContact(
+          { uid: dm.uid, name: dm.displayName },
+          erpEmployees,
+          contactOverrides,
+          directory
+        );
+        const cand = {
+          uid: dm.uid,
+          name: dm.displayName,
+          erpCode: matched.erpCode,
+          email: matched.email,
+          phone: matched.phone,
+        };
+        if (isRecipientAlreadyAdded(next, cand)) continue;
+        addedCount += 1;
+        next.push({
+          key: `div_dir_${dm.uid}_${Date.now()}_${addedCount}`,
+          ...cand,
+        });
+      }
+      return next;
+    });
+
+    setBulkFeedback(
+      addedCount > 0
+        ? `${addedCount} anggota divisi "${divisionName}" berhasil ditambahkan.`
+        : `Tidak ada kontak baru di divisi "${divisionName}" (atau sudah terpilih semua).`
+    );
+  };
+
+  const availableDivisionNames = useMemo(() => {
+    const set = new Set<string>();
+    divisions.forEach((d) => {
+      if (d.name) set.add(d.name);
+    });
+    mergedEmployees.forEach((e) => {
+      if (e.division) set.add(e.division);
+    });
+    directory.forEach((d) => {
+      if (d.divisionName) set.add(d.divisionName);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [directory, divisions, mergedEmployees]);
+
+  const pickerContactItems = useMemo(() => {
+    const q = contactPickerSearch.trim().toLowerCase();
+    const list: {
+      id: string;
+      uid: string;
+      name: string;
+      erpCode: string;
+      division: string;
+      email: string;
+      phone: string;
+      sourceLabel: string;
+    }[] = [];
+
+    for (const emp of mergedEmployees) {
+      list.push({
+        id: emp.rowKey,
+        uid: emp.linkedUid,
+        name: emp.name,
+        erpCode: emp.code === '-' ? '' : emp.code,
+        division: emp.division || 'Umum',
+        email: emp.email,
+        phone: emp.phone,
+        sourceLabel: emp.source === 'override' ? 'Manual' : 'ERP',
+      });
+    }
+    for (const dm of directory) {
+      if (list.some((x) => (x.uid && x.uid === dm.uid) || normalizeMatch(x.name) === normalizeMatch(dm.displayName))) {
+        continue;
+      }
+      const matched = resolveEmployeeContact(
+        { uid: dm.uid, name: dm.displayName },
+        erpEmployees,
+        contactOverrides,
+        directory
+      );
+      list.push({
+        id: `dir_${dm.uid}`,
+        uid: dm.uid,
+        name: dm.displayName,
+        erpCode: matched.erpCode,
+        division: dm.divisionName || 'Umum',
+        email: matched.email,
+        phone: matched.phone,
+        sourceLabel: 'User App',
+      });
+    }
+
+    if (!q) return list.slice(0, 80);
+    return list
+      .filter((item) =>
+        [item.name, item.erpCode, item.division, item.email, item.phone]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 80);
+  }, [contactOverrides, contactPickerSearch, directory, erpEmployees, mergedEmployees]);
+
+  const toggleContactFromMultiPicker = (item: (typeof pickerContactItems)[number]) => {
+    setComposeRecipients((prev) => {
+      const exists = isRecipientAlreadyAdded(prev, item);
+      if (exists) {
+        return prev.filter((r) => {
+          if (item.uid && r.uid && r.uid === item.uid) return false;
+          if (item.email && r.email.trim().toLowerCase() === item.email.trim().toLowerCase()) return false;
+          if (item.erpCode && r.erpCode.trim().toLowerCase() === item.erpCode.trim().toLowerCase()) return false;
+          if (normalizeMatch(r.name) === normalizeMatch(item.name)) return false;
+          return true;
+        });
+      }
+      return [
+        ...prev,
+        {
+          key: `multi_${item.id}_${Date.now()}`,
+          uid: item.uid,
+          name: item.name,
+          erpCode: item.erpCode,
+          email: item.email,
+          phone: item.phone,
+        },
+      ];
+    });
+  };
+
+  const handleRunGatewayTest = async () => {
+    setTestError(null);
+    setTestResult(null);
+    if (!testEmail.trim() && !testPhone.trim()) {
+      setTestError('Isi minimal satu tujuan uji coba (Email tujuan dan/atau Nomor WhatsApp).');
+      return;
+    }
+    setTestRunning(true);
+    try {
+      const res = await testNotificationGatewayApi(idToken, {
+        email: testEmail.trim() || undefined,
+        phone: testPhone.trim() || undefined,
+        includeCalendarSample: testIncludeIcs,
+      });
+      setTestResult(res);
+      setGatewayStatus(res.gatewayStatus);
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Gagal menjalankan uji coba gateway.');
+    } finally {
+      setTestRunning(false);
+    }
+  };
+
+  const handleRunScheduledNow = async (job: ScheduledReminderJob) => {
+    setScheduledActionId(job.id);
+    setScheduledError(null);
+    try {
+      const { job: updated } = await runScheduledReminderNowApi(idToken, job.id);
+      setScheduledJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+      void loadOverridesAndGateway();
+    } catch (err) {
+      setScheduledError(err instanceof Error ? err.message : 'Gagal mengirim jadwal sekarang.');
+    } finally {
+      setScheduledActionId(null);
+    }
+  };
+
+  const handleDeleteScheduledJob = async (jobId: string) => {
+    setScheduledActionId(jobId);
+    setScheduledError(null);
+    try {
+      await deleteScheduledReminderApi(idToken, jobId, 'delete');
+      setScheduledJobs((prev) => prev.filter((j) => j.id !== jobId));
+      void loadOverridesAndGateway();
+    } catch (err) {
+      setScheduledError(err instanceof Error ? err.message : 'Gagal menghapus jadwal.');
+    } finally {
+      setScheduledActionId(null);
+    }
+  };
+
   const handleSendNotifications = async () => {
     setSendError(null);
+    setComposeScheduledSuccess(null);
     if (!composeSubject.trim() || !composeMessage.trim()) {
       setSendError('Judul dan isi pesan pengingat wajib diisi.');
       return;
     }
     if (composeRecipients.length === 0) {
-      setSendError('Tambahkan minimal satu penerima (PIC / karyawan).');
+      setSendError('Tambahkan minimal satu penerima (ketik email/WA atau pilih dari daftar kontak).');
       return;
     }
+    if (composeDispatchMode === 'schedule') {
+      if (!channelEmail && !channelWhatsapp) {
+        setSendError('Mode Jadwal Otomatis memerlukan minimal satu kanal: Email atau WhatsApp.');
+        return;
+      }
+      if (!composeScheduleDate || !composeScheduleTime) {
+        setSendError('Tentukan tanggal dan jam pengiriman otomatis.');
+        return;
+      }
+      const scheduledDt = new Date(`${composeScheduleDate}T${composeScheduleTime}:00`);
+      if (Number.isNaN(scheduledDt.getTime())) {
+        setSendError('Format tanggal/jam pengiriman tidak valid.');
+        return;
+      }
+      setSending(true);
+      try {
+        const { job } = await createScheduledReminderApi(idToken, {
+          sourceType: composeSourceType,
+          sourceId: composeSourceId,
+          sourceLabel: composeSourceLabel || 'Jadwal Manual',
+          category: composeCategory,
+          priority: composePriority,
+          subject: composeSubject.trim(),
+          message: composeMessage.trim(),
+          scheduledAtIso: scheduledDt.toISOString(),
+          leadLabel: 'Jadwal Manual',
+          channels: {
+            email: channelEmail,
+            whatsapp: channelWhatsapp,
+          },
+          recipients: composeRecipients.map((r) => ({
+            uid: r.uid,
+            name: r.name,
+            email: r.email.trim(),
+            phone: r.phone.trim(),
+            erpCode: r.erpCode,
+          })),
+          calendarEvent: composeCalendarEvent,
+        });
+        setScheduledJobs((prev) => [job, ...prev]);
+        void loadOverridesAndGateway();
+        setComposeScheduledSuccess(
+          `Berhasil dijadwalkan untuk ${scheduledDt.toLocaleString('id-ID', {
+            dateStyle: 'medium',
+            timeStyle: 'short',
+          })} ke ${composeRecipients.length} penerima. Lihat antrean di tab "Jadwal Otomatis".`
+        );
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : 'Gagal menyimpan jadwal pengiriman.');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (!channelInApp && !channelEmail && !channelWhatsapp) {
       setSendError('Pilih minimal satu kanal pengiriman (In-App, Email, atau WhatsApp).');
       return;
@@ -663,6 +1067,7 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
             erpCode: r.erpCode,
           })),
           senderName: user.displayName,
+          calendarEvent: composeCalendarEvent,
         });
         setDispatchResponse(apiRes);
         setGatewayStatus(apiRes.gatewayStatus);
@@ -1037,6 +1442,12 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
               label: t('notifications.tabs.queue'),
               count: reminderQueue.length,
               icon: <BellRing className="w-4 h-4" />,
+            },
+            {
+              id: 'scheduled' as CenterTab,
+              label: 'Jadwal Otomatis',
+              count: scheduledJobs.filter((j) => j.status === 'pending').length,
+              icon: <CalendarClock className="w-4 h-4" />,
             },
             {
               id: 'inbox' as CenterTab,
@@ -1803,6 +2214,158 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
             </div>
           </div>
 
+          {/* Live Gateway Diagnostic Checklist & 1-Click Test-Send */}
+          <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="w-4 h-4 text-[var(--accent-text)]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--text)]">
+                    Uji Coba Koneksi Gateway (Email &amp; WhatsApp)
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Kirim 1 pesan uji coba langsung untuk memastikan konfigurasi server SMTP/Resend atau WhatsApp Gateway bekerja.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                <span>
+                  Scheduler: {gatewayStatus?.schedulerActive ? 'Aktif' : 'Siap'} (
+                  {gatewayStatus?.pendingSchedulesCount ?? scheduledJobs.filter((j) => j.status === 'pending').length} antre)
+                </span>
+                <span>·</span>
+                <span>Jeda WA: {gatewayStatus?.whatsappDelayMs ?? 1200} ms</span>
+              </div>
+            </div>
+
+            {gatewayStatus?.envChecklist && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[11px] font-mono">
+                {[
+                  { key: 'SMTP_HOST', ok: gatewayStatus.envChecklist.smtpHost },
+                  { key: 'SMTP_USER', ok: gatewayStatus.envChecklist.smtpUser },
+                  { key: 'SMTP_PASS', ok: gatewayStatus.envChecklist.smtpPass },
+                  { key: 'RESEND_API_KEY', ok: gatewayStatus.envChecklist.resendApiKey },
+                  { key: 'FONNTE_TOKEN', ok: gatewayStatus.envChecklist.fonnteToken },
+                  { key: 'META_TOKEN', ok: gatewayStatus.envChecklist.metaToken },
+                  { key: 'META_PHONE_ID', ok: gatewayStatus.envChecklist.metaPhoneId },
+                ].map((item) => (
+                  <div
+                    key={item.key}
+                    className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 ${
+                      item.ok
+                        ? 'bg-[var(--success)]/10 border-[var(--success)]/30 text-[var(--success)]'
+                        : 'bg-[var(--surface-2)] border-[var(--border)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    <span className="truncate">{item.key}</span>
+                    <span className="font-semibold shrink-0">{item.ok ? 'OK' : '—'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-[var(--text)]">Email Tujuan Uji Coba</label>
+                <input
+                  type="email"
+                  value={testEmail}
+                  onChange={(e) => setTestEmail(e.target.value)}
+                  placeholder="nama@perusahaan.co.id"
+                  className="w-full h-9 px-3 rounded-lg text-xs bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-[var(--text)]">No. WhatsApp Uji Coba (opsional)</label>
+                <input
+                  type="text"
+                  value={testPhone}
+                  onChange={(e) => setTestPhone(e.target.value)}
+                  placeholder="0812xxxxxxxx"
+                  className="w-full h-9 px-3 rounded-lg text-xs font-mono bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRunGatewayTest}
+                  disabled={testRunning}
+                  className="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {testRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{testRunning ? 'Menguji...' : 'Kirim Tes Sekarang'}</span>
+                </button>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={testIncludeIcs}
+                onChange={(e) => setTestIncludeIcs(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Sertakan contoh lampiran undangan kalender rapat (.ics) pada email uji coba</span>
+            </label>
+
+            {testError && (
+              <div className="p-2.5 rounded-lg bg-[var(--danger)]/10 border border-[var(--danger)]/30 text-xs text-[var(--danger)]">
+                {testError}
+              </div>
+            )}
+
+            {testResult && testResult.results[0] && (
+              <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {renderDeliveryStatusBadge(testResult.results[0].emailStatus, 'Email')}
+                    {renderDeliveryStatusBadge(testResult.results[0].whatsappStatus, 'WA')}
+                    {testResult.icsAttached && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)]/30">
+                        Lampiran invite.ics siap
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {testResult.results[0].mailtoLink && testResult.results[0].emailStatus !== 'sent' && (
+                      <a
+                        href={testResult.results[0].mailtoLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)]/30"
+                      >
+                        <Mail className="w-3 h-3" />
+                        <span>Buka Email</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    {testResult.results[0].whatsappWebLink && testResult.results[0].whatsappStatus !== 'sent' && (
+                      <a
+                        href={testResult.results[0].whatsappWebLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-[var(--success)]/15 text-[var(--success)] border border-[var(--success)]/30"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>Buka WA</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {[testResult.results[0].emailDetail, testResult.results[0].whatsappDetail]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+            )}
+          </div>
+
           <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
             <span>{t('notifications.gateway.secretsHint')}</span>
@@ -1867,6 +2430,285 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
             )}
             {notifications.length > 0 && (
               <TablePaginationBar {...historyPaging.paginationProps} />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: SERVER-SIDE SCHEDULED AUTOMATIC REMINDERS */}
+      {activeTab === 'scheduled' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: `Semua (${scheduledJobs.length})` },
+                  {
+                    id: 'pending',
+                    label: `Menunggu (${scheduledJobs.filter((j) => j.status === 'pending').length})`,
+                  },
+                  {
+                    id: 'completed',
+                    label: `Riwayat Eksekusi (${scheduledJobs.filter((j) => j.status !== 'pending').length})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setScheduledStatusFilter(opt.id)}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    scheduledStatusFilter === opt.id
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/40'
+                      : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadScheduledJobs()}
+                disabled={scheduledLoading}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--text-muted)] cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scheduledLoading ? 'animate-spin' : ''}`} />
+                <span>Segarkan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openManualCompose();
+                  setComposeDispatchMode('schedule');
+                }}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] cursor-pointer"
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+                <span>Buat Jadwal Kirim</span>
+              </button>
+            </div>
+          </div>
+
+          {scheduledError && (
+            <div className="p-3 rounded-lg bg-[var(--danger)]/10 border border-[var(--danger)]/30 text-xs text-[var(--danger)]">
+              {scheduledError}
+            </div>
+          )}
+
+          <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden">
+            {scheduledLoading && scheduledJobs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                Memuat antrean jadwal pengingat otomatis...
+              </div>
+            ) : scheduledJobs.filter((j) =>
+                scheduledStatusFilter === 'pending'
+                  ? j.status === 'pending'
+                  : scheduledStatusFilter === 'completed'
+                    ? j.status !== 'pending'
+                    : true
+              ).length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <CalendarClock className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
+                <h3 className="text-sm font-semibold text-[var(--text)]">
+                  Belum ada jadwal pengiriman otomatis
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+                  Jadwal otomatis akan muncul di sini saat Anda mencentang opsi pengingat otomatis di
+                  modul Meeting, Maintenance Aset, atau melalui mode Jadwalkan di Kirim Notifikasi.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--text-muted)]">
+                      <th className="py-3 px-4 font-semibold">Waktu Eksekusi</th>
+                      <th className="py-3 px-4 font-semibold">Judul &amp; Sumber</th>
+                      <th className="py-3 px-4 font-semibold">Penerima &amp; Kanal</th>
+                      <th className="py-3 px-4 font-semibold">Status</th>
+                      <th className="py-3 px-4 font-semibold text-right">Aksi Manual</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {scheduledJobs
+                      .filter((j) =>
+                        scheduledStatusFilter === 'pending'
+                          ? j.status === 'pending'
+                          : scheduledStatusFilter === 'completed'
+                            ? j.status !== 'pending'
+                            : true
+                      )
+                      .map((job) => {
+                        const isBusy = scheduledActionId === job.id;
+                        const statusMeta: Record<
+                          ScheduledReminderJob['status'],
+                          { label: string; cls: string }
+                        > = {
+                          pending: {
+                            label: 'Menunggu Jadwal',
+                            cls: 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/30',
+                          },
+                          processing: {
+                            label: 'Sedang Mengirim',
+                            cls: 'bg-[var(--warning)]/15 text-[var(--warning)] border-[var(--warning)]/30',
+                          },
+                          sent: {
+                            label: 'Terkirim Otomatis',
+                            cls: 'bg-[var(--success)]/15 text-[var(--success)] border-[var(--success)]/30',
+                          },
+                          partial: {
+                            label: 'Terkirim Sebagian',
+                            cls: 'bg-[var(--warning)]/15 text-[var(--warning)] border-[var(--warning)]/30',
+                          },
+                          manual_fallback: {
+                            label: 'Siap Kirim Manual',
+                            cls: 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)]',
+                          },
+                          failed: {
+                            label: 'Gagal',
+                            cls: 'bg-[var(--danger)]/15 text-[var(--danger)] border-[var(--danger)]/30',
+                          },
+                          cancelled: {
+                            label: 'Dibatalkan',
+                            cls: 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)]',
+                          },
+                        };
+                        const st = statusMeta[job.status] || statusMeta.pending;
+
+                        return (
+                          <tr key={job.id} className="hover:bg-[var(--surface-2)]/40 align-top">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="font-mono tabular-nums font-semibold text-[var(--text)]">
+                                {new Date(job.scheduledAtIso).toLocaleString('id-ID', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                {job.leadLabel}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 max-w-sm">
+                              <div className="font-semibold text-[var(--text)]">{job.subject}</div>
+                              <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+                                {job.sourceLabel || job.sourceType} · oleh {job.createdByName}
+                              </div>
+                              {job.errorDetail && (
+                                <div className="text-[11px] text-[var(--danger)] mt-1">
+                                  {job.errorDetail}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-[var(--text)] font-mono tabular-nums">
+                                {job.recipients.length} penerima
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate max-w-[200px]">
+                                {job.recipients
+                                  .slice(0, 2)
+                                  .map((r) => r.name || r.email || r.phone)
+                                  .join(', ')}
+                                {job.recipients.length > 2 ? ` +${job.recipients.length - 2}` : ''}
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-1 text-[10px] font-semibold">
+                                {job.channels.email && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)]">
+                                    Email{job.calendarEvent ? ' + .ics' : ''}
+                                  </span>
+                                )}
+                                {job.channels.whatsapp && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--border)] text-[var(--text)]">
+                                    WhatsApp
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${st.cls}`}
+                              >
+                                {st.label}
+                              </span>
+                              {job.lastRunAt && (
+                                <div className="text-[10px] font-mono tabular-nums text-[var(--text-muted)] mt-1">
+                                  Run:{' '}
+                                  {new Date(job.lastRunAt).toLocaleString('id-ID', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </div>
+                              )}
+                              {job.lastResults &&
+                                job.lastResults.length > 0 &&
+                                job.status === 'manual_fallback' && (
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
+                                    {job.lastResults[0].mailtoLink && (
+                                      <a
+                                        href={job.lastResults[0].mailtoLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                      >
+                                        <Mail className="w-2.5 h-2.5" />
+                                        Email
+                                      </a>
+                                    )}
+                                    {job.lastResults[0].whatsappWebLink && (
+                                      <a
+                                        href={job.lastResults[0].whatsappWebLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-[var(--success)]/15 text-[var(--success)]"
+                                      >
+                                        <MessageCircle className="w-2.5 h-2.5" />
+                                        WA
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {job.status !== 'processing' && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleRunScheduledNow(job)}
+                                    title="Kirim sekarang secara manual"
+                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent)]/30 hover:bg-[var(--accent)] hover:text-[var(--on-accent)] transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isBusy ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Play className="w-3 h-3" />
+                                    )}
+                                    <span>Kirim Sekarang</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleDeleteScheduledJob(job.id)}
+                                  title="Hapus jadwal ini"
+                                  className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--surface-2)] cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>
@@ -1942,15 +2784,134 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
                 </div>
               </div>
 
-              {/* Recipients */}
+              {/* Dispatch Mode: Send Now vs Schedule Automatically */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[var(--text)]">Waktu Pengiriman</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComposeDispatchMode('now');
+                      setComposeScheduledSuccess(null);
+                    }}
+                    className={`h-9 px-3 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      composeDispatchMode === 'now'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/50'
+                        : 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Kirim Sekarang</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComposeDispatchMode('schedule');
+                      setDispatchResponse(null);
+                    }}
+                    className={`h-9 px-3 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      composeDispatchMode === 'schedule'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/50'
+                        : 'bg-[var(--surface-2)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    <span>Jadwalkan Otomatis</span>
+                  </button>
+                </div>
+
+                {composeDispatchMode === 'schedule' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--border)]">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Tanggal Kirim Otomatis
+                      </label>
+                      <input
+                        type="date"
+                        value={composeScheduleDate}
+                        onChange={(e) => setComposeScheduleDate(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded-md text-xs font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Jam Kirim Otomatis
+                      </label>
+                      <input
+                        type="time"
+                        value={composeScheduleTime}
+                        onChange={(e) => setComposeScheduleTime(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded-md text-xs font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Recipients — Smart Multi-Recipient Input + Bulk Division + Multi-Select Picker */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-[var(--text)]">
                     {t('notifications.compose.recipientsLabel')} ({composeRecipients.length})
                   </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setContactPickerOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+                        contactPickerOpen
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent)]/40'
+                          : 'bg-[var(--surface-2)] text-[var(--text)] border-[var(--border)] hover:border-[var(--text-muted)]'
+                      }`}
+                    >
+                      <Users className="w-3 h-3" />
+                      <span>{contactPickerOpen ? 'Tutup Daftar Kontak' : 'Pilih Banyak Kontak'}</span>
+                    </button>
+                    {composeRecipients.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setComposeRecipients([])}
+                        className="h-7 px-2 rounded-md text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        Kosongkan
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex gap-2">
+                {/* Quick Direct Email / WA Paste Box */}
+                <div className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={bulkInputText}
+                      onChange={(e) => setBulkInputText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddBulkContacts();
+                        }
+                      }}
+                      placeholder="Ketik/paste banyak email atau no. WA (pisah koma), cth: budi@kantor.id, ani@kantor.id, 08123456789"
+                      className="flex-1 h-9 px-3 rounded-lg text-xs bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddBulkContacts}
+                      disabled={!bulkInputText.trim()}
+                      className="inline-flex items-center gap-1 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah</span>
+                    </button>
+                  </div>
+                  {bulkFeedback && (
+                    <p className="text-[11px] text-[var(--accent-text)]">{bulkFeedback}</p>
+                  )}
+                </div>
+
+                {/* Single Picker + Quick Add 1 Division */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <select
                     value={recipientPickerValue}
                     onChange={(e) => {
@@ -1958,9 +2919,9 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
                       setRecipientPickerValue(val);
                       if (val) handleAddRecipientFromPicker(val);
                     }}
-                    className="flex-1 h-9 px-3 rounded-lg text-xs bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                    className="h-9 px-3 rounded-lg text-xs bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    <option value="">+ {t('notifications.compose.addRecipient')}...</option>
+                    <option value="">+ Pilih 1 kontak dari ERP / Pengguna...</option>
                     {mergedEmployees.length > 0 && (
                       <optgroup label="Master Karyawan ERP & Pelengkap">
                         {mergedEmployees.map((emp) => (
@@ -1979,7 +2940,78 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
                       ))}
                     </optgroup>
                   </select>
+
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) handleAddDivisionRecipients(e.target.value);
+                    }}
+                    className="h-9 px-3 rounded-lg text-xs bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    <option value="">+ Tambah 1 Divisi Sekaligus...</option>
+                    {availableDivisionNames.map((divName) => (
+                      <option key={divName} value={divName}>
+                        Divisi {divName}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+
+                {/* Multi-Select Contact Checklist Panel */}
+                {contactPickerOpen && (
+                  <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--border)] p-2.5 space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={contactPickerSearch}
+                        onChange={(e) => setContactPickerSearch(e.target.value)}
+                        placeholder="Cari nama, email, HP, atau divisi untuk dicentang..."
+                        className="w-full h-8 pl-8 pr-3 rounded-md text-xs bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                    <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border)] rounded-md border border-[var(--border)] bg-[var(--surface)]">
+                      {pickerContactItems.length === 0 ? (
+                        <div className="p-3 text-center text-[11px] text-[var(--text-muted)]">
+                          Tidak ada kontak yang cocok.
+                        </div>
+                      ) : (
+                        pickerContactItems.map((item) => {
+                          const checked = isRecipientAlreadyAdded(composeRecipients, item);
+                          return (
+                            <label
+                              key={item.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-[var(--surface-2)]/70 cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleContactFromMultiPicker(item)}
+                                  className="accent-[var(--accent)] shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-medium text-[var(--text)] truncate">
+                                    {item.name}{' '}
+                                    <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                                      · {item.division}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+                                    {[item.email || 'Email kosong', item.phone || 'WA kosong'].join(' · ')}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                                {item.sourceLabel}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {composeRecipients.length > 0 && (
                   <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
@@ -2087,16 +3119,39 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
                 </div>
               )}
 
+              {composeScheduledSuccess && (
+                <div className="p-3 rounded-lg bg-[var(--success)]/10 border border-[var(--success)]/30 text-xs text-[var(--success)] flex items-center justify-between gap-2">
+                  <span>{composeScheduledSuccess}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComposeOpen(false);
+                      setActiveTab('scheduled');
+                    }}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--success)] text-white cursor-pointer shrink-0"
+                  >
+                    Lihat Jadwal
+                  </button>
+                </div>
+              )}
+
               {/* Delivery Results & 1-Click Fallback Links */}
               {dispatchResponse && (
                 <div className="rounded-xl bg-[var(--surface-2)] border border-[var(--border)] p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[var(--text)]">
                       {t('notifications.compose.resultTitle')}
                     </span>
-                    <span className="text-[11px] text-[var(--success)] font-semibold">
-                      Notifikasi Khusus In-App tersimpan
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {dispatchResponse.icsAttached && (
+                        <span className="text-[11px] font-semibold text-[var(--accent-text)]">
+                          Lampiran Kalender (.ics) disertakan
+                        </span>
+                      )}
+                      <span className="text-[11px] text-[var(--success)] font-semibold">
+                        Notifikasi Khusus In-App tersimpan
+                      </span>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -2166,13 +3221,17 @@ export const NotificationCenterView: React.FC<NotificationCenterViewProps> = ({
                 >
                   {sending ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : composeDispatchMode === 'schedule' ? (
+                    <CalendarClock className="w-3.5 h-3.5" />
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
                   <span>
                     {sending
                       ? t('notifications.compose.sending')
-                      : t('notifications.compose.sendButton')}
+                      : composeDispatchMode === 'schedule'
+                        ? 'Simpan Jadwal Otomatis'
+                        : t('notifications.compose.sendButton')}
                   </span>
                 </button>
               </div>

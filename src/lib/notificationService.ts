@@ -16,6 +16,7 @@ import { getRbacToken } from './rbacClient';
 import { makeSafeId } from './sopService';
 import type {
   AssetMaintenanceSchedule,
+  CalendarEventPayload,
   DirectoryMember,
   EmployeeContactOverride,
   ErpEmployeeRecord,
@@ -28,6 +29,7 @@ import type {
   NotificationPriority,
   NotificationRecord,
   NotificationSourceType,
+  ScheduledReminderJob,
   SopDocument,
   UserProfile,
 } from '../types/sop';
@@ -49,6 +51,7 @@ export interface RecipientDispatchClientResult {
 export interface DispatchNotificationClientResponse {
   gatewayStatus: NotificationChannelStatus;
   results: RecipientDispatchClientResult[];
+  icsAttached?: boolean;
   summary: {
     totalRecipients: number;
     emailSent: number;
@@ -59,6 +62,17 @@ export interface DispatchNotificationClientResponse {
     whatsappFailed: number;
   };
   dispatchedAt: string;
+}
+
+export interface ParsedBulkContact {
+  name: string;
+  email: string;
+  phone: string;
+}
+
+export interface BulkContactsParseResult {
+  parsed: ParsedBulkContact[];
+  invalidTokens: string[];
 }
 
 export interface ResolvedRecipientContact {
@@ -106,6 +120,125 @@ export function normalizePhoneClient(raw: string): string {
   else if (n.startsWith('8') && n.length >= 9 && n.length <= 13) n = `62${n}`;
   if (n.length < 9 || n.length > 15) return '';
   return n;
+}
+
+/**
+ * Parses bulk typed/pasted recipient strings containing multiple email addresses
+ * and/or Indonesian/international phone numbers separated by comma, semicolon, or newline.
+ * Supports formats like:
+ *   "budi@company.co.id, 081234567890"
+ *   "Budi Santoso <budi@company.co.id>"
+ *   "Ani | ani@company.co.id | 0813xxxx"
+ */
+export function parseBulkContactsInput(rawText: string): BulkContactsParseResult {
+  const parsed: ParsedBulkContact[] = [];
+  const invalidTokens: string[] = [];
+  const seenEmails = new Set<string>();
+  const seenPhones = new Set<string>();
+
+  const segments = String(rawText || '')
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const seg of segments) {
+    // Format: "Nama <email@domain.com>"
+    const angleMatch = seg.match(/^(.+?)\s*<([^<>]+)>$/);
+    if (angleMatch) {
+      const label = angleMatch[1].replace(/["']/g, '').trim();
+      const emailCand = angleMatch[2].trim();
+      if (isValidEmailClient(emailCand)) {
+        const key = emailCand.toLowerCase();
+        if (!seenEmails.has(key)) {
+          seenEmails.add(key);
+          parsed.push({
+            name: label || emailCand.split('@')[0],
+            email: emailCand,
+            phone: '',
+          });
+        }
+        continue;
+      }
+    }
+
+    // Format: "Nama | email | phone"
+    if (seg.includes('|')) {
+      const parts = seg.split('|').map((p) => p.trim()).filter(Boolean);
+      let email = '';
+      let phone = '';
+      let name = '';
+      for (const p of parts) {
+        if (!email && isValidEmailClient(p)) email = p;
+        else if (!phone && normalizePhoneClient(p)) phone = p;
+        else if (!name) name = p;
+      }
+      if (email || phone) {
+        const eKey = email.toLowerCase();
+        const pKey = normalizePhoneClient(phone);
+        if ((eKey && seenEmails.has(eKey)) || (pKey && seenPhones.has(pKey))) continue;
+        if (eKey) seenEmails.add(eKey);
+        if (pKey) seenPhones.add(pKey);
+        parsed.push({
+          name: name || (email ? email.split('@')[0] : `Kontak ${pKey.slice(-4)}`),
+          email,
+          phone,
+        });
+        continue;
+      }
+    }
+
+    // Single email or multiple space-separated tokens
+    const subTokens = seg.includes('@') && !seg.includes(' ') ? [seg] : seg.split(/\s+/);
+    let matchedAny = false;
+    for (const tok of subTokens) {
+      const cleaned = tok.replace(/^[<(]+|[>),]+$/g, '').trim();
+      if (!cleaned) continue;
+      if (isValidEmailClient(cleaned)) {
+        matchedAny = true;
+        const eKey = cleaned.toLowerCase();
+        if (!seenEmails.has(eKey)) {
+          seenEmails.add(eKey);
+          const inferredName = cleaned
+            .split('@')[0]
+            .replace(/[._-]+/g, ' ')
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+          parsed.push({ name: inferredName, email: cleaned, phone: '' });
+        }
+      } else {
+        const normPhone = normalizePhoneClient(cleaned);
+        if (normPhone && /^[+\d().\-\s]{8,20}$/.test(cleaned)) {
+          matchedAny = true;
+          if (!seenPhones.has(normPhone)) {
+            seenPhones.add(normPhone);
+            parsed.push({
+              name: `WA +${normPhone}`,
+              email: '',
+              phone: cleaned,
+            });
+          }
+        }
+      }
+    }
+
+    if (!matchedAny) {
+      // Check if entire segment is a phone number with spaces/dashes like "0812 3456 7890"
+      const wholePhone = normalizePhoneClient(seg);
+      if (wholePhone && /^[+\d().\-\s]{8,24}$/.test(seg)) {
+        if (!seenPhones.has(wholePhone)) {
+          seenPhones.add(wholePhone);
+          parsed.push({
+            name: `WA +${wholePhone}`,
+            email: '',
+            phone: seg,
+          });
+        }
+      } else {
+        invalidTokens.push(seg.slice(0, 60));
+      }
+    }
+  }
+
+  return { parsed, invalidTokens };
 }
 
 function normalizeNameForMatch(name: string): string {
@@ -201,6 +334,7 @@ export async function sendMultiChannelNotificationApi(
       erpCode?: string;
     }[];
     senderName: string;
+    calendarEvent?: CalendarEventPayload;
   }
 ): Promise<DispatchNotificationClientResponse> {
   const rbacToken = getRbacToken();
@@ -221,6 +355,157 @@ export async function sendMultiChannelNotificationApi(
     throw new Error(body.error || `Gagal mengirim notifikasi (HTTP ${res.status}).`);
   }
   return body;
+}
+
+export async function testNotificationGatewayApi(
+  idToken: string,
+  payload: {
+    email?: string;
+    phone?: string;
+    includeCalendarSample?: boolean;
+  }
+): Promise<DispatchNotificationClientResponse> {
+  const rbacToken = getRbacToken();
+  const res = await fetch('/api/notifications/test', {
+    method: 'POST',
+    headers: {
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      ...(rbacToken ? { 'X-Rbac-Token': rbacToken } : {}),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => ({}))) as DispatchNotificationClientResponse & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal menjalankan uji coba gateway (HTTP ${res.status}).`);
+  }
+  return body;
+}
+
+export interface ScheduledRemindersListResponse {
+  jobs: ScheduledReminderJob[];
+  stats: {
+    active: boolean;
+    pendingCount: number;
+    totalCount: number;
+    lastTickAt: string | null;
+  };
+}
+
+export async function fetchScheduledRemindersApi(
+  idToken: string
+): Promise<ScheduledRemindersListResponse> {
+  const rbacToken = getRbacToken();
+  const res = await fetch('/api/notifications/schedules', {
+    headers: {
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      ...(rbacToken ? { 'X-Rbac-Token': rbacToken } : {}),
+      Accept: 'application/json',
+    },
+    cache: 'no-store',
+  });
+  const body = (await res.json().catch(() => ({}))) as ScheduledRemindersListResponse & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal memuat daftar jadwal otomatis (HTTP ${res.status}).`);
+  }
+  return body;
+}
+
+export async function createScheduledReminderApi(
+  idToken: string,
+  payload: {
+    sourceType?: NotificationSourceType;
+    sourceId?: string;
+    sourceLabel?: string;
+    category: NotificationCategory;
+    priority: NotificationPriority;
+    subject: string;
+    message: string;
+    scheduledAtIso: string;
+    leadLabel?: string;
+    channels: { email: boolean; whatsapp: boolean };
+    recipients: {
+      uid?: string;
+      name: string;
+      email?: string;
+      phone?: string;
+      erpCode?: string;
+    }[];
+    calendarEvent?: CalendarEventPayload;
+    replaceExistingForSource?: boolean;
+  }
+): Promise<{ job: ScheduledReminderJob }> {
+  const rbacToken = getRbacToken();
+  const res = await fetch('/api/notifications/schedules', {
+    method: 'POST',
+    headers: {
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      ...(rbacToken ? { 'X-Rbac-Token': rbacToken } : {}),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    job: ScheduledReminderJob;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal mendaftarkan jadwal otomatis (HTTP ${res.status}).`);
+  }
+  return body;
+}
+
+export async function runScheduledReminderNowApi(
+  idToken: string,
+  jobId: string
+): Promise<{ job: ScheduledReminderJob }> {
+  const rbacToken = getRbacToken();
+  const res = await fetch(`/api/notifications/schedules/${encodeURIComponent(jobId)}/run-now`, {
+    method: 'POST',
+    headers: {
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      ...(rbacToken ? { 'X-Rbac-Token': rbacToken } : {}),
+      Accept: 'application/json',
+    },
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    job: ScheduledReminderJob;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal mengirim jadwal sekarang (HTTP ${res.status}).`);
+  }
+  return body;
+}
+
+export async function deleteScheduledReminderApi(
+  idToken: string,
+  jobId: string,
+  mode: 'delete' | 'cancel' = 'delete'
+): Promise<{ ok: boolean }> {
+  const rbacToken = getRbacToken();
+  const res = await fetch(
+    `/api/notifications/schedules/${encodeURIComponent(jobId)}?mode=${mode}`,
+    {
+      method: 'DELETE',
+      headers: {
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        ...(rbacToken ? { 'X-Rbac-Token': rbacToken } : {}),
+        Accept: 'application/json',
+      },
+    }
+  );
+  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok) {
+    throw new Error(body.error || `Gagal menghapus jadwal otomatis (HTTP ${res.status}).`);
+  }
+  return { ok: true };
 }
 
 export async function fetchAccessibleNotifications(

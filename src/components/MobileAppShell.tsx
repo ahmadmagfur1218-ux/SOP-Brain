@@ -2,10 +2,12 @@ import React, { useEffect } from 'react';
 import {
   Bell,
   ChevronRight,
+  FileDown,
   KeyRound,
   LayoutGrid,
   LogOut,
   Moon,
+  Server,
   Sun,
   X,
 } from 'lucide-react';
@@ -542,6 +544,9 @@ interface MobileAccountSheetProps {
   divisionLabel: string;
   canChangePassword: boolean;
   onChangePassword: () => void;
+  canDownloadAdminManual?: boolean;
+  onDownloadUserManual?: () => void;
+  onDownloadAdminManual?: () => void;
   onSignOut: () => void;
 }
 
@@ -554,6 +559,9 @@ export const MobileAccountSheet: React.FC<MobileAccountSheetProps> = ({
   divisionLabel,
   canChangePassword,
   onChangePassword,
+  canDownloadAdminManual = false,
+  onDownloadUserManual,
+  onDownloadAdminManual,
   onSignOut,
 }) => {
   const { locale, setLocale, tr, t } = useI18n();
@@ -628,6 +636,40 @@ export const MobileAccountSheet: React.FC<MobileAccountSheetProps> = ({
 
         {/* Account Actions */}
         <div className="space-y-2">
+          {onDownloadUserManual && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onDownloadUserManual();
+              }}
+              className="w-full min-h-[48px] px-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 text-xs font-semibold text-[var(--text)] flex items-center justify-between active:scale-[0.99] transition-transform cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <FileDown className="w-4 h-4 text-[var(--accent-text)]" />
+                <span>{tr('Buku Panduan Pengguna (PDF)', 'User Manual (PDF)', '操作マニュアル (PDF)')}</span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
+            </button>
+          )}
+
+          {canDownloadAdminManual && onDownloadAdminManual && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onDownloadAdminManual();
+              }}
+              className="w-full min-h-[48px] px-4 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 text-xs font-semibold text-[var(--text)] flex items-center justify-between active:scale-[0.99] transition-transform cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Server className="w-4 h-4 text-[var(--accent-text)]" />
+                <span>{tr('Panduan Setup & VPS (PDF)', 'Setup & VPS Guide (PDF)', '導入・VPSガイド (PDF)')}</span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
+            </button>
+          )}
+
           {canChangePassword && (
             <button
               type="button"

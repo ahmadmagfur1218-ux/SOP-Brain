@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FileDown,
   FilePlus2,
   KeyRound,
   Landmark,
@@ -22,7 +23,9 @@ import {
   PanelLeftOpen,
   PieChart,
   Search,
+  Server,
   Shield,
+  ShieldCheck,
   ShoppingCart,
   TrendingUp,
   Users,
@@ -57,6 +60,7 @@ import {
   PendingSummaryToast,
 } from './components/PendingTransactionWidgets';
 import { OfflineIndicator, PWAInstallButton } from './components/PwaUi';
+import { SopComplianceGuardView } from './components/SopComplianceGuardView';
 import { SopDetailModal } from './components/SopDetailModal';
 import { SopRepositoryView } from './components/SopRepositoryView';
 import { UserLoginManagementView } from './components/UserLoginManagementView';
@@ -107,6 +111,10 @@ import {
   type CreatePinnedChartInput,
   type UpdatePinnedChartInput,
 } from './lib/pinnedChartService';
+import {
+  exportDeploymentOnboardingManualPdf,
+  exportUserManualPdf,
+} from './lib/systemManualsPdf';
 import { ThemeProvider, ThemeToggleButton, useTheme } from './lib/theme';
 import {
   fetchAccessibleSops,
@@ -138,6 +146,7 @@ export type ActiveView =
   | 'dashboard'
   | 'notifications'
   | 'repository'
+  | 'sop-compliance'
   | 'meetings'
   | 'assets'
   | 'erp-stock'
@@ -193,6 +202,7 @@ function pickFirstPermittedView(perms: RolePermissionMatrix | null | undefined):
   if (hasMenuPermission(perms, 'ask_ai', 'view')) return 'chat';
   if (canAccessAnyErpModule(perms)) return 'erp-stock';
   if (hasMenuPermission(perms, 'sop_repo', 'view')) return 'repository';
+  if (hasMenuPermission(perms, 'sop_compliance', 'view')) return 'sop-compliance';
   if (hasMenuPermission(perms, 'meetings', 'view')) return 'meetings';
   if (hasMenuPermission(perms, 'assets_maint', 'view')) return 'assets';
   if (hasMenuPermission(perms, 'notifications', 'view')) return 'notifications';
@@ -276,6 +286,7 @@ function SopBrainApp() {
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalInspectTarget, setGlobalInspectTarget] = useState<ErpInspectTarget | null>(null);
+  const [complianceViolationCount, setComplianceViolationCount] = useState<number>(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dismissedReminderIds, setDismissedReminderIds] = useState<string[]>([]);
   const notifiedBrowserIdsRef = useRef<Set<string>>(new Set());
@@ -1058,6 +1069,13 @@ function SopBrainApp() {
           visible: canViewMenu('sop_repo'),
         },
         {
+          id: 'sop-compliance',
+          label: tr('Compliance Guard', 'Compliance Guard', 'コンプライアンス監視'),
+          icon: <ShieldCheck className="w-4 h-4" />,
+          visible: canViewMenu('sop_compliance') || canViewMenu('sop_repo'),
+          count: complianceViolationCount > 0 ? complianceViolationCount : undefined,
+        },
+        {
           id: 'meetings',
           label: t('menu.meetings'),
           icon: <Calendar className="w-4 h-4" />,
@@ -1103,9 +1121,11 @@ function SopBrainApp() {
   const isActiveViewPermitted =
     activeView === 'erp-stock'
       ? canViewAnyErp
-      : requiredMenuForActiveView
-        ? canViewMenu(requiredMenuForActiveView)
-        : true;
+      : activeView === 'sop-compliance'
+        ? canViewMenu('sop_compliance') || canViewMenu('sop_repo')
+        : requiredMenuForActiveView
+          ? canViewMenu(requiredMenuForActiveView)
+          : true;
 
   // Breadcrumb calculation
   let activeGroupLabel = t('menu.groups.main');
@@ -1139,6 +1159,7 @@ function SopBrainApp() {
     'erp-stock': tr('ERP Live', 'ERP Live', 'ERP'),
     chat: tr('Tanya AI', 'Ask AI', 'AI質問'),
     repository: tr('SOP', 'SOP', 'SOP'),
+    'sop-compliance': tr('Guard', 'Guard', '監視'),
     notifications: tr('Notifikasi', 'Alerts', '通知'),
     meetings: tr('Meeting', 'Meetings', '会議'),
     assets: tr('Aset', 'Assets', '資産'),
@@ -1683,6 +1704,34 @@ function SopBrainApp() {
                       variant="menu-item"
                       onActionComplete={() => setProfileMenuOpen(false)}
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void exportUserManualPdf();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] rounded-lg transition-colors cursor-pointer text-left"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                      <span className="truncate">
+                        {tr('Panduan Pengguna (PDF)', 'User Manual (PDF)', '操作マニュアル (PDF)')}
+                      </span>
+                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          void exportDeploymentOnboardingManualPdf();
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-2)] rounded-lg transition-colors cursor-pointer text-left"
+                      >
+                        <Server className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                        <span className="truncate">
+                          {tr('Panduan Setup & VPS (PDF)', 'Setup & VPS Guide (PDF)', '導入・VPSガイド (PDF)')}
+                        </span>
+                      </button>
+                    )}
                     {!isBootstrapAdminEmail(user.email) && (
                       <button
                         type="button"
@@ -1930,6 +1979,30 @@ function SopBrainApp() {
                 />
               )}
 
+              {activeView === 'sop-compliance' && (
+                <SopComplianceGuardView
+                  idToken={idToken}
+                  sops={sops}
+                  onOpenSop={(sop) => {
+                    setModalSop(sop);
+                    setModalMode('read');
+                    setModalHighlightSection(undefined);
+                    setModalRevisionContext(null);
+                    setModalOpen(true);
+                  }}
+                  onInspectErp={(target) => {
+                    setGlobalInspectTarget(target);
+                  }}
+                  onAskAiQuestion={(question) => {
+                    if (question.trim()) {
+                      setPendingChatQuestion(question);
+                    }
+                    setActiveView('chat');
+                  }}
+                  onViolationCountChange={setComplianceViolationCount}
+                />
+              )}
+
               {activeView === 'notifications' && (
                 <NotificationCenterView
                   user={user}
@@ -1950,6 +2023,7 @@ function SopBrainApp() {
               {activeView === 'meetings' && (
                 <MeetingView
                   user={user}
+                  idToken={idToken}
                   divisions={divisions}
                   directory={directory}
                   meetings={meetings}
@@ -2172,6 +2246,9 @@ function SopBrainApp() {
           setPwConfirm('');
           setPwModalOpen(true);
         }}
+        canDownloadAdminManual={isAdmin}
+        onDownloadUserManual={() => void exportUserManualPdf()}
+        onDownloadAdminManual={() => void exportDeploymentOnboardingManualPdf()}
         onSignOut={handleSignOut}
       />
 

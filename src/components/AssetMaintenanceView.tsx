@@ -11,6 +11,8 @@ import {
   Edit3,
   History,
   Loader2,
+  Mail,
+  MessageCircle,
   MessageSquareText,
   Plus,
   Search,
@@ -57,6 +59,14 @@ import {
   updateCompanyAsset,
   updateMaintenanceSchedule,
 } from '../lib/assetService';
+import {
+  createScheduledReminderApi,
+  fetchEmployeeContacts,
+  fetchErpEmployees,
+  parseBulkContactsInput,
+  resolveEmployeeContact,
+  sendMultiChannelNotificationApi,
+} from '../lib/notificationService';
 import type {
   AssetCategory,
   AssetCondition,
@@ -307,6 +317,11 @@ export function AssetMaintenanceView({
   const [schVendor, setSchVendor] = useState('');
   const [schPicUid, setSchPicUid] = useState('');
   const [schNotes, setSchNotes] = useState('');
+  const [schNotifyNow, setSchNotifyNow] = useState(false);
+  const [schScheduleAuto, setSchScheduleAuto] = useState(true);
+  const [schNotifyEmail, setSchNotifyEmail] = useState(true);
+  const [schNotifyWhatsapp, setSchNotifyWhatsapp] = useState(false);
+  const [schExtraContacts, setSchExtraContacts] = useState('');
 
   // Complete Maintenance Modal
   const [completingSchedule, setCompletingSchedule] = useState<AssetMaintenanceSchedule | null>(null);
@@ -774,6 +789,11 @@ export function AssetMaintenanceView({
     setSchVendor('');
     setSchPicUid(targetAsset.picUid || user.uid);
     setSchNotes('');
+    setSchNotifyNow(false);
+    setSchScheduleAuto(true);
+    setSchNotifyEmail(true);
+    setSchNotifyWhatsapp(false);
+    setSchExtraContacts('');
     setErrorMsg(null);
     setScheduleModalOpen(true);
   };
@@ -797,6 +817,11 @@ export function AssetMaintenanceView({
     setSchVendor(s.vendorName);
     setSchPicUid(s.picUid || user.uid);
     setSchNotes(s.notes);
+    setSchNotifyNow(false);
+    setSchScheduleAuto(false);
+    setSchNotifyEmail(true);
+    setSchNotifyWhatsapp(false);
+    setSchExtraContacts('');
     setErrorMsg(null);
     setScheduleModalOpen(true);
   };
@@ -862,6 +887,7 @@ export function AssetMaintenanceView({
     setErrorMsg(null);
     try {
       const picObj = directory.find((m) => m.uid === schPicUid);
+      let savedSchedule: AssetMaintenanceSchedule;
       if (editingSchedule) {
         const updated = await updateMaintenanceSchedule({
           schedule: editingSchedule,
@@ -884,10 +910,10 @@ export function AssetMaintenanceView({
           directory,
           idToken,
         });
+        savedSchedule = updated;
         onSchedulesChange(
           sortMaintenanceSchedules(schedules.map((x) => (x.id === updated.id ? updated : x)))
         );
-        setNoticeMsg(`Jadwal "${updated.title}" berhasil diperbarui.`);
       } else {
         const created = await createMaintenanceSchedule({
           input: {
@@ -909,9 +935,116 @@ export function AssetMaintenanceView({
           directory,
           idToken,
         });
+        savedSchedule = created;
         onSchedulesChange(sortMaintenanceSchedules([created, ...schedules]));
-        setNoticeMsg(`Jadwal maintenance untuk ${created.assetName} berhasil ditambahkan.`);
       }
+
+      // Dual-Mode Notification Automation for PIC & extra recipients
+      const notifNotes: string[] = [];
+      const wantAuto = (schNotifyNow || schScheduleAuto) && (schNotifyEmail || schNotifyWhatsapp);
+      if (wantAuto && idToken) {
+        try {
+          const [overrides, erpRes] = await Promise.all([
+            fetchEmployeeContacts(user).catch(() => []),
+            fetchErpEmployees(idToken, { onlyActive: true, limit: 300 }).catch(() => null),
+          ]);
+          const erpEmployees = erpRes?.employees || [];
+          const picResolved = resolveEmployeeContact(
+            { uid: savedSchedule.picUid, name: savedSchedule.picName || user.displayName },
+            erpEmployees,
+            overrides,
+            directory
+          );
+          const recipients = [
+            {
+              uid: picResolved.uid,
+              name: picResolved.name,
+              email: picResolved.email,
+              phone: picResolved.phone,
+              erpCode: picResolved.erpCode,
+            },
+          ];
+          if (schExtraContacts.trim()) {
+            const { parsed } = parseBulkContactsInput(schExtraContacts);
+            for (const extra of parsed) {
+              recipients.push({
+                uid: '',
+                name: extra.name,
+                email: extra.email,
+                phone: extra.phone,
+                erpCode: '',
+              });
+            }
+          }
+
+          const msgLines = [
+            `Pengingat Jadwal Maintenance Aset: ${savedSchedule.title}`,
+            `Aset: [${savedSchedule.assetCode}] ${savedSchedule.assetName}${savedSchedule.plateOrSerial ? ` (${savedSchedule.plateOrSerial})` : ''}`,
+            `Jenis Perawatan: ${savedSchedule.maintenanceType}`,
+            `Tanggal Jatuh Tempo: ${formatDateId(savedSchedule.dueDate)}`,
+            savedSchedule.vendorName ? `Vendor/Bengkel: ${savedSchedule.vendorName}` : '',
+            savedSchedule.estimatedCost > 0
+              ? `Estimasi Biaya: ${formatRupiah(savedSchedule.estimatedCost)}`
+              : '',
+            savedSchedule.notes ? `Catatan: ${savedSchedule.notes}` : '',
+            'Mohon segera ditindaklanjuti sebelum jatuh tempo.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          if (schNotifyNow) {
+            const sendRes = await sendMultiChannelNotificationApi(idToken, {
+              category: 'maintenance',
+              priority: 'normal',
+              subject: `[Maintenance] ${savedSchedule.title} — ${savedSchedule.assetName}`,
+              message: msgLines,
+              channels: { email: schNotifyEmail, whatsapp: schNotifyWhatsapp },
+              recipients,
+              senderName: user.displayName,
+            });
+            const sentCount = sendRes.summary.emailSent + sendRes.summary.whatsappSent;
+            if (sentCount > 0) notifNotes.push(`notifikasi PIC terkirim (${sentCount} kanal)`);
+            else notifNotes.push('notifikasi siap kirim manual (gateway belum diisi di .env)');
+          }
+
+          if (schScheduleAuto) {
+            const remindDays = Math.max(0, Number(savedSchedule.reminderDaysBefore) || 0);
+            const dueAt = new Date(`${savedSchedule.dueDate}T08:00:00`);
+            if (!Number.isNaN(dueAt.getTime())) {
+              const fireAt = new Date(dueAt.getTime() - remindDays * 86_400_000);
+              const effectiveFire = fireAt.getTime() > Date.now() ? fireAt : dueAt;
+              if (effectiveFire.getTime() > Date.now() - 60_000) {
+                await createScheduledReminderApi(idToken, {
+                  sourceType: 'ASSET_MAINTENANCE',
+                  sourceId: savedSchedule.id,
+                  sourceLabel: `${savedSchedule.assetCode} · ${savedSchedule.assetName}`,
+                  category: 'maintenance',
+                  priority: 'warning',
+                  subject: `[Pengingat Maintenance] ${savedSchedule.title} — ${savedSchedule.assetName}`,
+                  message: msgLines,
+                  scheduledAtIso: effectiveFire.toISOString(),
+                  leadLabel: remindDays > 0 ? `H-${remindDays} (08:00)` : 'Hari-H (08:00)',
+                  channels: { email: schNotifyEmail, whatsapp: schNotifyWhatsapp },
+                  recipients,
+                  replaceExistingForSource: true,
+                });
+                notifNotes.push(
+                  `pengingat otomatis dijadwalkan (${remindDays > 0 ? `H-${remindDays}` : 'Hari-H'} pkl 08:00)`
+                );
+              }
+            }
+          }
+        } catch (notifErr) {
+          notifNotes.push(
+            `catatan notifikasi: ${notifErr instanceof Error ? notifErr.message : 'gagal menjadwalkan'}`
+          );
+        }
+      }
+
+      const baseMsg = editingSchedule
+        ? `Jadwal "${savedSchedule.title}" berhasil diperbarui.`
+        : `Jadwal maintenance untuk ${savedSchedule.assetName} berhasil ditambahkan.`;
+      setNoticeMsg(notifNotes.length > 0 ? `${baseMsg} (${notifNotes.join(' · ')})` : baseMsg);
       setScheduleModalOpen(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan jadwal maintenance.');
@@ -2488,6 +2621,88 @@ export function AssetMaintenanceView({
                   className="w-full px-3 py-2 bg-[var(--input-bg)] dark:bg-slate-950 border border-[var(--border-strong)] dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
                 />
               </div>
+
+              {/* Dual-Mode Notification Controls */}
+              {idToken && (
+                <div className="p-3.5 rounded-xl bg-[var(--surface-2)] dark:bg-slate-950/70 border border-[var(--border)] dark:border-slate-800 space-y-3">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
+                    Notifikasi &amp; Pengingat Otomatis (Email / WhatsApp)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-start gap-2 p-2 rounded-lg bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={schNotifyNow}
+                        onChange={(e) => setSchNotifyNow(e.target.checked)}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 block">
+                          Kirim info ke PIC sekarang
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Langsung kirim detail jadwal saat tombol Simpan diklik
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 p-2 rounded-lg bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={schScheduleAuto}
+                        onChange={(e) => setSchScheduleAuto(e.target.checked)}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 block">
+                          Aktifkan pengingat otomatis server
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Terkirim otomatis H-{Number(schReminderDays) || 0} pukul 08:00
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
+                  {(schNotifyNow || schScheduleAuto) && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={schNotifyEmail}
+                            onChange={(e) => setSchNotifyEmail(e.target.checked)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <Mail className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                          <span>Email</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={schNotifyWhatsapp}
+                            onChange={(e) => setSchNotifyWhatsapp(e.target.checked)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <MessageCircle className="w-3.5 h-3.5 text-[var(--success)]" />
+                          <span>WhatsApp</span>
+                        </label>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Email / No. WA Tambahan (opsional, pisah koma — misal GA/Vendor)
+                        </label>
+                        <input
+                          type="text"
+                          value={schExtraContacts}
+                          onChange={(e) => setSchExtraContacts(e.target.value)}
+                          placeholder="cth. ga@perusahaan.co.id, 08123456789"
+                          className="w-full px-3 py-1.5 text-xs bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-3 border-t border-[var(--border)] dark:border-slate-800 flex items-center justify-end gap-2">
                 <button

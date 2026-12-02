@@ -16,6 +16,8 @@ import {
   History,
   Loader2,
   MapPin,
+  Mail,
+  MessageCircle,
   Plus,
   RotateCcw,
   Save,
@@ -42,6 +44,14 @@ import {
   updateMeetingStatus,
   updateParticipantAttendance,
 } from '../lib/meetingService';
+import {
+  createScheduledReminderApi,
+  fetchEmployeeContacts,
+  fetchErpEmployees,
+  parseBulkContactsInput,
+  resolveEmployeeContact,
+  sendMultiChannelNotificationApi,
+} from '../lib/notificationService';
 import { makeSafeId } from '../lib/sopService';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import type {
@@ -58,6 +68,7 @@ import type {
 
 interface MeetingViewProps {
   user: UserProfile;
+  idToken?: string;
   divisions: Division[];
   directory: DirectoryMember[];
   meetings: MeetingDocument[];
@@ -165,6 +176,7 @@ function getDefaultDateAndTimes(): { date: string; startTime: string; endTime: s
 
 export const MeetingView: React.FC<MeetingViewProps> = ({
   user,
+  idToken = '',
   divisions,
   directory,
   meetings,
@@ -178,6 +190,20 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
   onSendReminder,
 }) => {
   const { t } = useI18n();
+
+  const buildMeetingCalendarEvent = (mtg: MeetingDocument) => {
+    const start = new Date(`${mtg.date}T${mtg.startTime || '09:00'}:00`);
+    const end = new Date(`${mtg.date}T${mtg.endTime || '10:00'}:00`);
+    if (Number.isNaN(start.getTime())) return undefined;
+    return {
+      title: mtg.title,
+      startIso: start.toISOString(),
+      endIso: !Number.isNaN(end.getTime()) && end.getTime() > start.getTime() ? end.toISOString() : undefined,
+      location: mtg.location || '',
+      description: mtg.description || '',
+      organizerName: mtg.organizerName || user.displayName,
+    };
+  };
 
   const triggerMeetingReminder = (mtg: MeetingDocument) => {
     if (!onSendReminder) return;
@@ -214,6 +240,7 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
       dueDate: mtg.date,
       title: `[Meeting] ${mtg.title}`,
       message: msgLines.join('\n'),
+      calendarEvent: buildMeetingCalendarEvent(mtg),
       recipients,
     });
   };
@@ -246,6 +273,12 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
   const [formParticipantUids, setFormParticipantUids] = useState<string[]>([user.uid]);
   const [formExternalParticipants, setFormExternalParticipants] = useState('');
   const [participantSearch, setParticipantSearch] = useState('');
+  // Dual-mode Email / WhatsApp delivery options on save
+  const [formNotifyNow, setFormNotifyNow] = useState(false);
+  const [formScheduleAutoReminder, setFormScheduleAutoReminder] = useState(true);
+  const [formNotifyEmail, setFormNotifyEmail] = useState(true);
+  const [formNotifyWhatsapp, setFormNotifyWhatsapp] = useState(false);
+  const [formExtraContacts, setFormExtraContacts] = useState('');
   const [savingForm, setSavingForm] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteMeeting, setConfirmDeleteMeeting] = useState<MeetingDocument | null>(null);
@@ -408,6 +441,11 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
     setFormParticipantUids([user.uid]);
     setFormExternalParticipants('');
     setParticipantSearch('');
+    setFormNotifyNow(false);
+    setFormScheduleAutoReminder(true);
+    setFormNotifyEmail(true);
+    setFormNotifyWhatsapp(false);
+    setFormExtraContacts('');
     setErrorMsg(null);
     setFormOpen(true);
   };
@@ -428,6 +466,11 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
     );
     setFormExternalParticipants(mtg.externalParticipants);
     setParticipantSearch('');
+    setFormNotifyNow(false);
+    setFormScheduleAutoReminder(false);
+    setFormNotifyEmail(true);
+    setFormNotifyWhatsapp(false);
+    setFormExtraContacts('');
     setErrorMsg(null);
     setFormOpen(true);
   };
@@ -460,6 +503,7 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
         return found?.displayName || 'Anggota Tim';
       });
 
+      let savedMeeting: MeetingDocument;
       if (editingMeeting) {
         const updated = await updateMeetingSchedule({
           meeting: editingMeeting,
@@ -482,11 +526,11 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
           actor: user,
           directory,
         });
+        savedMeeting = updated;
         onMeetingsChange(
           sortMeetings(meetings.map((m) => (m.id === updated.id ? updated : m)))
         );
         setSelectedId(updated.id);
-        setStatusMsg(`Jadwal meeting "${updated.title}" berhasil diperbarui.`);
       } else {
         const created = await createMeeting({
           title: formTitle,
@@ -505,13 +549,123 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
           actor: user,
           directory,
         });
+        savedMeeting = created;
         onMeetingsChange(sortMeetings([created, ...meetings]));
         setSelectedId(created.id);
         setDetailTab('detail');
-        setStatusMsg(
-          `Meeting "${created.title}" terjadwal pada ${formatDateId(created.date)} pukul ${created.startTime} (pengingat ${created.reminderMinutes} menit sebelumnya).`
-        );
       }
+
+      // Dual-Mode Notification Automation (Instant Invite &/or Server-Side Scheduled Auto-Reminder)
+      const notifNotes: string[] = [];
+      const wantAutoActions =
+        (formNotifyNow || (formScheduleAutoReminder && savedMeeting.reminderMinutes > 0)) &&
+        (formNotifyEmail || formNotifyWhatsapp);
+
+      if (wantAutoActions && idToken) {
+        try {
+          const [overrides, erpRes] = await Promise.all([
+            fetchEmployeeContacts(user).catch(() => []),
+            fetchErpEmployees(idToken, { onlyActive: true, limit: 300 }).catch(() => null),
+          ]);
+          const erpEmployees = erpRes?.employees || [];
+
+          const resolvedRecipients = savedMeeting.participantUids.map((uid, idx) => {
+            const name = savedMeeting.participantNames[idx] || 'Peserta';
+            const r = resolveEmployeeContact({ uid, name }, erpEmployees, overrides, directory);
+            return {
+              uid: r.uid,
+              name: r.name,
+              email: r.email,
+              phone: r.phone,
+              erpCode: r.erpCode,
+            };
+          });
+
+          if (formExtraContacts.trim()) {
+            const { parsed } = parseBulkContactsInput(formExtraContacts);
+            for (const extra of parsed) {
+              resolvedRecipients.push({
+                uid: '',
+                name: extra.name,
+                email: extra.email,
+                phone: extra.phone,
+                erpCode: '',
+              });
+            }
+          }
+
+          const calEvent = buildMeetingCalendarEvent(savedMeeting);
+          const msgBody = [
+            `Undangan & Pengingat Meeting: ${savedMeeting.title}`,
+            `Tanggal & Waktu: ${formatDateId(savedMeeting.date)}, pukul ${savedMeeting.startTime}–${savedMeeting.endTime}`,
+            savedMeeting.location ? `Lokasi / Tautan: ${savedMeeting.location}` : '',
+            `Penyelenggara: ${savedMeeting.organizerName}${savedMeeting.divisionName ? ` (${savedMeeting.divisionName})` : ''}`,
+            savedMeeting.description ? `Agenda: ${savedMeeting.description.slice(0, 400)}` : '',
+            'Mohon kehadiran tepat waktu dan konfirmasi kehadiran Anda di aplikasi.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          if (formNotifyNow && resolvedRecipients.length > 0) {
+            const sendRes = await sendMultiChannelNotificationApi(idToken, {
+              category: 'meeting',
+              priority: 'normal',
+              subject: `[Undangan Meeting] ${savedMeeting.title}`,
+              message: msgBody,
+              channels: {
+                email: formNotifyEmail,
+                whatsapp: formNotifyWhatsapp,
+              },
+              recipients: resolvedRecipients,
+              senderName: user.displayName,
+              calendarEvent: calEvent,
+            });
+            const sentCount = sendRes.summary.emailSent + sendRes.summary.whatsappSent;
+            const fbCount = sendRes.summary.emailFallback + sendRes.summary.whatsappFallback;
+            if (sentCount > 0) {
+              notifNotes.push(`undangan langsung terkirim (${sentCount} kanal${sendRes.icsAttached ? ' + .ics' : ''})`);
+            } else if (fbCount > 0) {
+              notifNotes.push('undangan siap kirim manual (gateway Email/WA belum diisi di .env)');
+            }
+          }
+
+          if (formScheduleAutoReminder && savedMeeting.reminderMinutes > 0 && resolvedRecipients.length > 0) {
+            const fireAtMs = savedMeeting.startAtMs - savedMeeting.reminderMinutes * 60_000;
+            if (fireAtMs > Date.now() - 60_000) {
+              await createScheduledReminderApi(idToken, {
+                sourceType: 'MEETING',
+                sourceId: savedMeeting.id,
+                sourceLabel: `${savedMeeting.date} ${savedMeeting.startTime} · ${savedMeeting.location || 'Meeting'}`,
+                category: 'meeting',
+                priority: 'warning',
+                subject: `[Pengingat Meeting] ${savedMeeting.title}`,
+                message: msgBody,
+                scheduledAtIso: new Date(fireAtMs).toISOString(),
+                leadLabel: `${savedMeeting.reminderMinutes} menit sebelum rapat`,
+                channels: {
+                  email: formNotifyEmail,
+                  whatsapp: formNotifyWhatsapp,
+                },
+                recipients: resolvedRecipients,
+                calendarEvent: calEvent,
+                replaceExistingForSource: true,
+              });
+              notifNotes.push(
+                `pengingat otomatis dijadwalkan (${savedMeeting.reminderMinutes} mnt sebelum mulai)`
+              );
+            }
+          }
+        } catch (notifErr) {
+          notifNotes.push(
+            `catatan notifikasi: ${notifErr instanceof Error ? notifErr.message : 'gagal menjadwalkan'}`
+          );
+        }
+      }
+
+      const baseMsg = editingMeeting
+        ? `Jadwal meeting "${savedMeeting.title}" berhasil diperbarui.`
+        : `Meeting "${savedMeeting.title}" terjadwal pada ${formatDateId(savedMeeting.date)} pukul ${savedMeeting.startTime}.`;
+      setStatusMsg(notifNotes.length > 0 ? `${baseMsg} (${notifNotes.join(' · ')})` : baseMsg);
       setFormOpen(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan jadwal meeting.');
@@ -2098,6 +2252,99 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
                   className="w-full px-3.5 py-2 text-xs bg-[var(--input-bg)] dark:bg-slate-950 border border-[var(--border-strong)] dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/25"
                 />
               </div>
+
+              {/* Dual-Mode Email / WhatsApp Dispatch & Auto-Schedule Controls */}
+              {idToken && (
+                <div className="p-3.5 rounded-xl bg-[var(--surface-2)] dark:bg-slate-950/70 border border-[var(--border)] dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <BellRing className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                      <span>Notifikasi Email &amp; WhatsApp (Otomatis / Manual)</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      Lampiran .ics otomatis
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <label className="flex items-start gap-2 p-2 rounded-lg bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formNotifyNow}
+                        onChange={(e) => setFormNotifyNow(e.target.checked)}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 block">
+                          Kirim undangan sekarang saat Simpan
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Langsung kirim detail rapat &amp; undangan kalender
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 p-2 rounded-lg bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formScheduleAutoReminder}
+                        disabled={formReminderMinutes <= 0}
+                        onChange={(e) => setFormScheduleAutoReminder(e.target.checked)}
+                        className="mt-0.5 accent-[var(--accent)]"
+                      />
+                      <span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 block">
+                          Aktifkan pengingat otomatis server
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formReminderMinutes > 0
+                            ? `Terkirim otomatis ${formReminderMinutes} menit sebelum rapat`
+                            : 'Pilih waktu pengingat di atas untuk mengaktifkan'}
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
+                  {(formNotifyNow || (formScheduleAutoReminder && formReminderMinutes > 0)) && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-4 text-xs">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={formNotifyEmail}
+                            onChange={(e) => setFormNotifyEmail(e.target.checked)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <Mail className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                          <span>Email (+ .ics)</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={formNotifyWhatsapp}
+                            onChange={(e) => setFormNotifyWhatsapp(e.target.checked)}
+                            className="accent-[var(--accent)]"
+                          />
+                          <MessageCircle className="w-3.5 h-3.5 text-[var(--success)]" />
+                          <span>WhatsApp</span>
+                        </label>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                          Email / No. WA Tambahan (opsional, pisah koma — misal tamu eksternal)
+                        </label>
+                        <input
+                          type="text"
+                          value={formExtraContacts}
+                          onChange={(e) => setFormExtraContacts(e.target.value)}
+                          placeholder="cth. vendor@mitra.co.id, direksi@perusahaan.id, 08123456789"
+                          className="w-full px-3 py-1.5 text-xs bg-[var(--surface)] dark:bg-slate-900 border border-[var(--border)] dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-3 border-t border-[var(--border)] dark:border-slate-800 flex items-center justify-end gap-2.5">
                 <button

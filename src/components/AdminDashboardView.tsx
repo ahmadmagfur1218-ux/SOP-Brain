@@ -6,6 +6,7 @@ import {
   Check,
   Database,
   Edit3,
+  FileDown,
   FileWarning,
   GitCompareArrows,
   HelpCircle,
@@ -14,6 +15,7 @@ import {
   PenTool,
   Plus,
   RefreshCw,
+  Server,
   ShieldCheck,
   ThumbsDown,
   Trash2,
@@ -22,6 +24,10 @@ import {
 } from 'lucide-react';
 import { fetchApiJson } from '../lib/apiClient';
 import { getFreshIdToken } from '../lib/firebase';
+import {
+  exportDeploymentOnboardingManualPdf,
+  exportUserManualPdf,
+} from '../lib/systemManualsPdf';
 import { useI18n } from '../lib/i18n';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { TablePaginationBar, useTablePagination } from './TablePaginationBar';
@@ -554,6 +560,36 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Segarkan</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Downloadable Official System Manuals (PDF) */}
+      <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-xs font-semibold text-[var(--text)]">
+            Buku Panduan Resmi Sistem NARA AI (PDF)
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">
+            Unduh panduan operasional lengkap pengguna beserta matriks dampak simpan, serta panduan setup awal customer baru untuk VPS Linux &amp; Windows.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void exportUserManualPdf()}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-lg border border-[var(--border-strong)] dark:border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+            <span>Panduan Operasional User (PDF)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportDeploymentOnboardingManualPdf()}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-lg bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] transition-colors cursor-pointer"
+          >
+            <Server className="w-3.5 h-3.5" />
+            <span>Panduan Setup Customer &amp; VPS (PDF)</span>
           </button>
         </div>
       </div>

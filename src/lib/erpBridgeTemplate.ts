@@ -6564,7 +6564,7 @@ const server = http.createServer(async (req, res) => {
       const dateFrom = clampActiveDateFrom((url.searchParams.get('dateFrom') || '').trim());
       const dateTo = /^\\d{4}-\\d{2}-\\d{2}$/.test(url.searchParams.get('dateTo') || '')
         ? url.searchParams.get('dateTo')
-        : new Date().toISOString().slice(0, 10);
+        : '';
 
       const data = await withReadOnlyConn(async (conn) => {
         const caps = await detectMyErpPlusTables(conn);
@@ -6631,7 +6631,7 @@ const server = http.createServer(async (req, res) => {
         return {
           connected: true,
           source: 'bridge_native',
-          periodLabel: dateFrom + ' → ' + dateTo,
+          periodLabel: dateTo ? (dateFrom + ' → ' + dateTo) : ('≥ ' + dateFrom + ' (Aktif)'),
           dateFrom,
           dateTo,
           sales,

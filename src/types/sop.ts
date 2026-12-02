@@ -628,12 +628,100 @@ export interface NotificationRecord {
   updatedAt?: unknown;
 }
 
+export interface CalendarEventPayload {
+  title: string;
+  startIso: string;
+  endIso?: string;
+  location?: string;
+  description?: string;
+  organizerName?: string;
+}
+
 export interface NotificationChannelStatus {
   emailConfigured: boolean;
   emailProvider: 'smtp' | 'resend' | 'none';
   emailFromPreview: string;
+  smtpHostPreview?: string;
+  smtpPort?: number;
   whatsappConfigured: boolean;
   whatsappProvider: 'fonnte' | 'meta' | 'none';
+  whatsappDelayMs?: number;
+  schedulerActive?: boolean;
+  pendingSchedulesCount?: number;
+  envChecklist?: {
+    smtpHost: boolean;
+    smtpUser: boolean;
+    smtpPass: boolean;
+    resendApiKey: boolean;
+    fonnteToken: boolean;
+    metaToken: boolean;
+    metaPhoneId: boolean;
+  };
+}
+
+export type ScheduledReminderStatus =
+  | 'pending'
+  | 'processing'
+  | 'sent'
+  | 'partial'
+  | 'manual_fallback'
+  | 'failed'
+  | 'cancelled';
+
+export interface ScheduledReminderJob {
+  id: string;
+  sourceType: NotificationSourceType;
+  sourceId: string;
+  sourceLabel: string;
+  category: NotificationCategory;
+  priority: NotificationPriority;
+  subject: string;
+  message: string;
+  scheduledAtIso: string;
+  scheduledAtMs: number;
+  leadLabel: string;
+  channels: {
+    email: boolean;
+    whatsapp: boolean;
+  };
+  recipients: {
+    uid?: string;
+    name: string;
+    email?: string;
+    phone?: string;
+    erpCode?: string;
+  }[];
+  calendarEvent?: CalendarEventPayload;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  status: ScheduledReminderStatus;
+  lastRunAt?: string;
+  lastSummary?: {
+    totalRecipients: number;
+    emailSent: number;
+    emailFallback: number;
+    emailFailed: number;
+    whatsappSent: number;
+    whatsappFallback: number;
+    whatsappFailed: number;
+  };
+  lastResults?: {
+    uid: string;
+    name: string;
+    erpCode: string;
+    email: string;
+    phoneNormalized: string;
+    emailStatus: NotificationChannelDeliveryStatus;
+    emailDetail: string;
+    whatsappStatus: NotificationChannelDeliveryStatus;
+    whatsappDetail: string;
+    mailtoLink: string;
+    whatsappWebLink: string;
+  }[];
+  icsAttached?: boolean;
+  errorDetail?: string;
 }
 
 export interface ReminderComposeDraft {
@@ -645,6 +733,7 @@ export interface ReminderComposeDraft {
   dueDate: string;
   title: string;
   message: string;
+  calendarEvent?: CalendarEventPayload;
   recipients: {
     uid: string;
     name: string;
@@ -653,5 +742,6 @@ export interface ReminderComposeDraft {
     erpCode?: string;
   }[];
 }
+
 
 

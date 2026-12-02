@@ -406,6 +406,13 @@ export const MENU_REGISTRY_TREE: MenuTreeNode[] = [
         parentId: 'sop_repo',
         notifyHint: 'Notif review berkala & pengajuan persetujuan dokumen SOP',
       },
+      {
+        id: 'sop_compliance',
+        label: 'SOP-to-ERP Compliance Guard',
+        tabId: 'governance',
+        parentId: 'sop_repo',
+        notifyHint: 'Audit kepatuhan transaksi live ERP terhadap aturan SOP',
+      },
     ],
   },
   {

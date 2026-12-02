@@ -3,12 +3,35 @@ import nodemailer from 'nodemailer';
 export type EmailProviderType = 'smtp' | 'resend' | 'none';
 export type WhatsappProviderType = 'fonnte' | 'meta' | 'none';
 
+export interface CalendarEventInput {
+  title: string;
+  startIso: string;
+  endIso?: string;
+  location?: string;
+  description?: string;
+  organizerName?: string;
+}
+
 export interface NotificationGatewayStatus {
   emailConfigured: boolean;
   emailProvider: EmailProviderType;
   emailFromPreview: string;
+  smtpHostPreview?: string;
+  smtpPort?: number;
   whatsappConfigured: boolean;
   whatsappProvider: WhatsappProviderType;
+  whatsappDelayMs?: number;
+  schedulerActive?: boolean;
+  pendingSchedulesCount?: number;
+  envChecklist?: {
+    smtpHost: boolean;
+    smtpUser: boolean;
+    smtpPass: boolean;
+    resendApiKey: boolean;
+    fonnteToken: boolean;
+    metaToken: boolean;
+    metaPhoneId: boolean;
+  };
 }
 
 export interface DispatchRecipientInput {
@@ -30,6 +53,7 @@ export interface DispatchNotificationRequest {
   };
   recipients: DispatchRecipientInput[];
   senderName: string;
+  calendarEvent?: CalendarEventInput;
 }
 
 export type ChannelDeliveryResultStatus =
@@ -56,6 +80,7 @@ export interface RecipientDispatchResult {
 export interface DispatchNotificationResponse {
   gatewayStatus: NotificationGatewayStatus;
   results: RecipientDispatchResult[];
+  icsAttached: boolean;
   summary: {
     totalRecipients: number;
     emailSent: number;
@@ -70,9 +95,17 @@ export interface DispatchNotificationResponse {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+export function sanitizeHeaderValue(raw: string, maxLen = 200): string {
+  return String(raw || '')
+    .replace(/[\r\n\u0000-\u001F\u007F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 export function isValidEmailAddress(raw: string): boolean {
   const trimmed = String(raw || '').trim();
-  if (!trimmed || trimmed.length > 254) return false;
+  if (!trimmed || trimmed.length > 254 || /[\r\n]/.test(trimmed)) return false;
   return EMAIL_REGEX.test(trimmed);
 }
 
@@ -98,6 +131,17 @@ export function normalizePhoneToWhatsApp(raw: string): string {
   return normalized;
 }
 
+function getWhatsAppDelayMs(): number {
+  const raw = Number(process.env.WHATSAPP_SEND_DELAY_MS);
+  if (!Number.isFinite(raw)) return 1200;
+  return Math.max(0, Math.min(10_000, Math.round(raw)));
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function buildMailtoLink(email: string, subject: string, message: string): string {
   if (!isValidEmailAddress(email)) return '';
   const safeSubj = encodeURIComponent(subject.slice(0, 180));
@@ -120,6 +164,71 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function escapeIcsText(raw: string): string {
+  return String(raw || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .trim();
+}
+
+function formatIcsUtcDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+    `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`
+  );
+}
+
+/**
+ * Generates an RFC-5545 compliant .ics calendar invitation attachment for Meeting emails.
+ * Returns null if startIso is missing or invalid.
+ */
+export function buildIcsAttachment(event?: CalendarEventInput): string | null {
+  if (!event || !event.startIso) return null;
+  const start = new Date(event.startIso);
+  if (Number.isNaN(start.getTime())) return null;
+
+  let end = event.endIso ? new Date(event.endIso) : new Date(start.getTime() + 60 * 60_000);
+  if (Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
+    end = new Date(start.getTime() + 60 * 60_000);
+  }
+
+  const uid = `nara-meeting-${start.getTime()}-${Math.random().toString(36).slice(2, 8)}@nara-ai.local`;
+  const summary = escapeIcsText(sanitizeHeaderValue(event.title || 'Undangan Rapat', 200));
+  const location = escapeIcsText(sanitizeHeaderValue(event.location || '', 240));
+  const description = escapeIcsText(String(event.description || '').slice(0, 1500));
+  const organizerCn = escapeIcsText(sanitizeHeaderValue(event.organizerName || 'NARA AI', 120));
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//NARA AI//Meeting Scheduler//ID',
+    'CALSCALE:GREGORIAN',
+    'METHOD:REQUEST',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${formatIcsUtcDate(new Date())}`,
+    `DTSTART:${formatIcsUtcDate(start)}`,
+    `DTEND:${formatIcsUtcDate(end)}`,
+    `SUMMARY:${summary}`,
+    ...(location ? [`LOCATION:${location}`] : []),
+    ...(description ? [`DESCRIPTION:${description}`] : []),
+    `ORGANIZER;CN=${organizerCn}:mailto:no-reply@nara-ai.local`,
+    'STATUS:CONFIRMED',
+    'BEGIN:VALARM',
+    'TRIGGER:-PT15M',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:Pengingat: ${summary}`,
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+
+  return `${lines.join('\r\n')}\r\n`;
+}
+
 function getSmtpConfig() {
   const host = (process.env.SMTP_HOST || '').trim();
   const port = Number(process.env.SMTP_PORT) || 587;
@@ -127,7 +236,10 @@ function getSmtpConfig() {
     (process.env.SMTP_SECURE || '').trim().toLowerCase() === 'true' || port === 465;
   const user = (process.env.SMTP_USER || '').trim();
   const pass = process.env.SMTP_PASS || '';
-  const from = (process.env.SMTP_FROM || user || 'SOP Brain <no-reply@company.local>').trim();
+  const from = sanitizeHeaderValue(
+    process.env.SMTP_FROM || user || 'NARA AI Notification <no-reply@company.local>',
+    200
+  );
   return {
     configured: Boolean(host && user && pass),
     host,
@@ -141,7 +253,10 @@ function getSmtpConfig() {
 
 function getResendConfig() {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
-  const from = (process.env.SMTP_FROM || 'SOP Brain <onboarding@resend.dev>').trim();
+  const from = sanitizeHeaderValue(
+    process.env.SMTP_FROM || 'NARA AI Notification <onboarding@resend.dev>',
+    200
+  );
   return {
     configured: Boolean(apiKey),
     apiKey,
@@ -203,7 +318,10 @@ function getWhatsAppConfig() {
   };
 }
 
-export function getNotificationGatewayStatus(): NotificationGatewayStatus {
+export function getNotificationGatewayStatus(extra?: {
+  schedulerActive?: boolean;
+  pendingSchedulesCount?: number;
+}): NotificationGatewayStatus {
   const smtp = getSmtpConfig();
   const resend = getResendConfig();
   const wa = getWhatsAppConfig();
@@ -222,8 +340,22 @@ export function getNotificationGatewayStatus(): NotificationGatewayStatus {
     emailConfigured: emailProvider !== 'none',
     emailProvider,
     emailFromPreview,
+    smtpHostPreview: smtp.host || '',
+    smtpPort: smtp.port,
     whatsappConfigured: wa.configured,
     whatsappProvider: wa.provider,
+    whatsappDelayMs: getWhatsAppDelayMs(),
+    schedulerActive: extra?.schedulerActive,
+    pendingSchedulesCount: extra?.pendingSchedulesCount,
+    envChecklist: {
+      smtpHost: Boolean(smtp.host),
+      smtpUser: Boolean(smtp.user),
+      smtpPass: Boolean(smtp.pass),
+      resendApiKey: Boolean(resend.apiKey),
+      fonnteToken: Boolean((process.env.FONNTE_TOKEN || '').trim()),
+      metaToken: Boolean((process.env.WHATSAPP_META_TOKEN || '').trim()),
+      metaPhoneId: /^[0-9]{5,30}$/.test((process.env.WHATSAPP_META_PHONE_NUMBER_ID || '').trim()),
+    },
   };
 }
 
@@ -234,6 +366,7 @@ function buildEmailHtml(params: {
   senderName: string;
   category: string;
   priority: string;
+  hasIcs?: boolean;
 }): string {
   const badgeColor =
     params.priority === 'urgent'
@@ -245,12 +378,15 @@ function buildEmailHtml(params: {
     params.category === 'maintenance'
       ? 'PENGINGAT ASET & MAINTENANCE'
       : params.category === 'meeting'
-        ? 'PENGINGAT JADWAL MEETING'
+        ? 'UNDANGAN & PENGINGAT MEETING'
         : params.category === 'sop_review'
           ? 'PENGINGAT REVIEW SOP'
           : 'NOTIFIKASI SISTEM';
 
   const messageHtml = escapeHtml(params.message).replace(/\n/g, '<br />');
+  const icsNote = params.hasIcs
+    ? '<p style="margin:0 0 12px;font-size:12px;color:#0F766E;background:#F0FDFA;border:1px solid #99F6E4;border-radius:6px;padding:8px 12px;">Lampiran kalender <strong>invite.ics</strong> tersedia pada email ini agar jadwal rapat dapat langsung ditambahkan ke Google Calendar / Outlook.</p>'
+    : '';
 
   return [
     '<div style="font-family:Arial,Helvetica,sans-serif;background:#F5F6F8;padding:24px;color:#18181B;">',
@@ -262,7 +398,8 @@ function buildEmailHtml(params: {
     '    <div style="padding:24px;font-size:14px;line-height:1.65;color:#18181B;">',
     '      <p style="margin:0 0 14px;">Yth. <strong>' + escapeHtml(params.recipientName || 'Bapak/Ibu') + '</strong>,</p>',
     '      <div style="background:#F8F9FB;border:1px solid #E1E4EA;border-radius:8px;padding:16px;margin:0 0 16px;">' + messageHtml + '</div>',
-    '      <p style="margin:0;font-size:12px;color:#6B7280;">Dikirim melalui SOP Brain oleh ' + escapeHtml(params.senderName || 'Administrator') + '.</p>',
+    icsNote,
+    '      <p style="margin:0;font-size:12px;color:#6B7280;">Dikirim melalui NARA AI oleh ' + escapeHtml(params.senderName || 'Administrator') + '.</p>',
     '    </div>',
     '  </div>',
     '</div>',
@@ -277,6 +414,7 @@ async function sendSingleEmail(params: {
   senderName: string;
   category: string;
   priority: string;
+  icsContent?: string | null;
 }): Promise<{ status: ChannelDeliveryResultStatus; detail: string }> {
   const smtp = getSmtpConfig();
   const resend = getResendConfig();
@@ -288,6 +426,7 @@ async function sendSingleEmail(params: {
     senderName: params.senderName,
     category: params.category,
     priority: params.priority,
+    hasIcs: Boolean(params.icsContent),
   });
 
   if (smtp.configured) {
@@ -305,15 +444,31 @@ async function sendSingleEmail(params: {
         socketTimeout: 15000,
       });
 
+      const attachments = params.icsContent
+        ? [
+            {
+              filename: 'invite.ics',
+              content: params.icsContent,
+              contentType: 'text/calendar; charset=utf-8; method=REQUEST',
+            },
+          ]
+        : undefined;
+
       await transporter.sendMail({
         from: smtp.from,
         to: params.to,
         subject: params.subject,
-        text: `Yth. ${params.recipientName || 'Bapak/Ibu'},\n\n${params.message}\n\nDikirim oleh ${params.senderName} via SOP Brain.`,
+        text: `Yth. ${params.recipientName || 'Bapak/Ibu'},\n\n${params.message}\n\nDikirim oleh ${params.senderName} via NARA AI.`,
         html,
+        attachments,
       });
 
-      return { status: 'sent', detail: 'Terkirim via SMTP server.' };
+      return {
+        status: 'sent',
+        detail: params.icsContent
+          ? 'Terkirim via SMTP server (beserta undangan kalender .ics).'
+          : 'Terkirim via SMTP server.',
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mengirim via SMTP.';
       return { status: 'failed', detail: `SMTP gagal: ${msg.slice(0, 180)}` };
@@ -322,19 +477,29 @@ async function sendSingleEmail(params: {
 
   if (resend.configured) {
     try {
+      const resendBody: Record<string, unknown> = {
+        from: resend.from,
+        to: [params.to],
+        subject: params.subject,
+        html,
+        text: `Yth. ${params.recipientName || 'Bapak/Ibu'},\n\n${params.message}`,
+      };
+      if (params.icsContent) {
+        resendBody.attachments = [
+          {
+            filename: 'invite.ics',
+            content: Buffer.from(params.icsContent, 'utf-8').toString('base64'),
+          },
+        ];
+      }
+
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resend.apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          from: resend.from,
-          to: [params.to],
-          subject: params.subject,
-          html,
-          text: `Yth. ${params.recipientName || 'Bapak/Ibu'},\n\n${params.message}`,
-        }),
+        body: JSON.stringify(resendBody),
         signal: AbortSignal.timeout(12000),
       });
 
@@ -345,7 +510,12 @@ async function sendSingleEmail(params: {
           detail: `Resend HTTP ${res.status}: ${errText.slice(0, 160)}`,
         };
       }
-      return { status: 'sent', detail: 'Terkirim via Resend Email API.' };
+      return {
+        status: 'sent',
+        detail: params.icsContent
+          ? 'Terkirim via Resend Email API (beserta undangan kalender .ics).'
+          : 'Terkirim via Resend Email API.',
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghubungi Resend API.';
       return { status: 'failed', detail: `Resend gagal: ${msg.slice(0, 180)}` };
@@ -354,7 +524,7 @@ async function sendSingleEmail(params: {
 
   return {
     status: 'manual_fallback',
-    detail: 'Gateway Email (SMTP / Resend) belum dikonfigurasi di Secrets. Gunakan tombol Buka Email.',
+    detail: 'Gateway Email (SMTP / Resend) belum diisi di .env server. Gunakan tombol Buka Email.',
   };
 }
 
@@ -365,7 +535,7 @@ async function sendSingleWhatsApp(params: {
   message: string;
 }): Promise<{ status: ChannelDeliveryResultStatus; detail: string }> {
   const wa = getWhatsAppConfig();
-  const formattedText = `*${params.subject}*\n\nYth. ${params.recipientName || 'Bapak/Ibu'},\n${params.message}\n\n_Pengingat otomatis dari SOP Brain_`;
+  const formattedText = `*${params.subject}*\n\nYth. ${params.recipientName || 'Bapak/Ibu'},\n${params.message}\n\n_Pengingat otomatis dari NARA AI_`;
 
   if (wa.provider === 'fonnte' && wa.fonnteToken) {
     try {
@@ -436,7 +606,7 @@ async function sendSingleWhatsApp(params: {
 
   return {
     status: 'manual_fallback',
-    detail: 'Gateway WhatsApp belum dikonfigurasi di Secrets. Gunakan tombol Buka WhatsApp.',
+    detail: 'Gateway WhatsApp belum diisi di .env server. Gunakan tombol Buka WhatsApp.',
   };
 }
 
@@ -444,11 +614,11 @@ export async function dispatchMultiChannelNotification(
   input: DispatchNotificationRequest
 ): Promise<DispatchNotificationResponse> {
   const gatewayStatus = getNotificationGatewayStatus();
-  const safeSubject = String(input.subject || '').trim().slice(0, 200);
+  const safeSubject = sanitizeHeaderValue(input.subject || '', 200);
   const safeMessage = String(input.message || '').trim().slice(0, 4000);
   const safePriority = input.priority || 'normal';
   const safeCategory = input.category || 'general';
-  const safeSender = String(input.senderName || 'Administrator').trim().slice(0, 120);
+  const safeSender = sanitizeHeaderValue(input.senderName || 'Administrator', 120);
 
   if (!safeSubject || !safeMessage) {
     throw new Error('Judul dan isi pesan notifikasi wajib diisi.');
@@ -458,6 +628,11 @@ export async function dispatchMultiChannelNotification(
   if (recipients.length === 0) {
     throw new Error('Minimal satu penerima notifikasi harus dipilih.');
   }
+
+  const icsContent =
+    input.channels.email && input.calendarEvent ? buildIcsAttachment(input.calendarEvent) : null;
+  const waDelayMs = getWhatsAppDelayMs();
+  let waApiCallsSent = 0;
 
   const results: RecipientDispatchResult[] = [];
   const summary = {
@@ -471,7 +646,7 @@ export async function dispatchMultiChannelNotification(
   };
 
   for (const rec of recipients) {
-    const cleanName = String(rec.name || 'Karyawan').trim().slice(0, 120);
+    const cleanName = sanitizeHeaderValue(rec.name || 'Karyawan', 120) || 'Karyawan';
     const cleanEmail = String(rec.email || '').trim().slice(0, 254);
     const phoneNormalized = normalizePhoneToWhatsApp(rec.phone || '');
     const waText = `*${safeSubject}*\n\nYth. ${cleanName},\n${safeMessage}`;
@@ -481,7 +656,7 @@ export async function dispatchMultiChannelNotification(
     if (input.channels.email) {
       if (!isValidEmailAddress(cleanEmail)) {
         emailStatus = 'missing_contact';
-        emailDetail = 'Alamat email karyawan belum diisi atau tidak valid.';
+        emailDetail = 'Alamat email penerima belum diisi atau tidak valid.';
       } else {
         const resEmail = await sendSingleEmail({
           to: cleanEmail,
@@ -491,6 +666,7 @@ export async function dispatchMultiChannelNotification(
           senderName: safeSender,
           category: safeCategory,
           priority: safePriority,
+          icsContent,
         });
         emailStatus = resEmail.status;
         emailDetail = resEmail.detail;
@@ -505,14 +681,21 @@ export async function dispatchMultiChannelNotification(
     if (input.channels.whatsapp) {
       if (!phoneNormalized) {
         whatsappStatus = 'missing_contact';
-        whatsappDetail = 'Nomor HP/WhatsApp karyawan belum diisi atau format tidak valid.';
+        whatsappDetail = 'Nomor HP/WhatsApp penerima belum diisi atau format tidak valid.';
       } else {
+        // Gentle anti-spam pacing when firing multiple live WhatsApp gateway messages
+        if (gatewayStatus.whatsappConfigured && waApiCallsSent > 0 && waDelayMs > 0) {
+          await sleep(waDelayMs);
+        }
         const resWa = await sendSingleWhatsApp({
           phoneNormalized,
           recipientName: cleanName,
           subject: safeSubject,
           message: safeMessage,
         });
+        if (gatewayStatus.whatsappConfigured) {
+          waApiCallsSent += 1;
+        }
         whatsappStatus = resWa.status;
         whatsappDetail = resWa.detail;
         if (whatsappStatus === 'sent') summary.whatsappSent += 1;
@@ -524,7 +707,7 @@ export async function dispatchMultiChannelNotification(
     results.push({
       uid: String(rec.uid || '').trim().slice(0, 128),
       name: cleanName,
-      erpCode: String(rec.erpCode || '').trim().slice(0, 60),
+      erpCode: sanitizeHeaderValue(rec.erpCode || '', 60),
       email: isValidEmailAddress(cleanEmail) ? cleanEmail : '',
       phoneNormalized,
       emailStatus,
@@ -539,6 +722,7 @@ export async function dispatchMultiChannelNotification(
   return {
     gatewayStatus,
     results,
+    icsAttached: Boolean(icsContent),
     summary,
     dispatchedAt: new Date().toISOString(),
   };

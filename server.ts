@@ -34,6 +34,7 @@ import {
   type AssetMaintenanceAiContext,
 } from './server/assetAiContext.ts';
 import {
+  ACTIVE_ERP_CUTOFF_DATE,
   buildErpCombinedAiContext,
   invalidateErpStockCache,
   isErpAnyQuery,
@@ -59,6 +60,16 @@ import {
   rebuildEmbeddedDemoDb,
   setEmbeddedDemoMode,
 } from './server/erpEmbeddedDemoDb.ts';
+import {
+  createComplianceRule,
+  deleteComplianceRule,
+  evaluateComplianceGuard,
+  extractComplianceRulesFromSop,
+  listComplianceRules,
+  resetDefaultComplianceRules,
+  updateComplianceRule,
+  type UpsertComplianceRuleInput,
+} from './server/complianceGuard.ts';
 import {
   buildAccurateAiContext,
   invalidateAccurateCache,
@@ -87,8 +98,23 @@ import {
 import {
   dispatchMultiChannelNotification,
   getNotificationGatewayStatus,
+  type CalendarEventInput,
   type DispatchNotificationRequest,
 } from './server/notificationDispatcher.ts';
+import {
+  cancelScheduledReminder,
+  createScheduledReminder,
+  deleteScheduledReminder,
+  getScheduledReminderById,
+  getSchedulerStats,
+  listScheduledReminders,
+  runScheduledReminderNow,
+  startNotificationScheduler,
+  type ScheduledReminderCategory,
+  type ScheduledReminderPriority,
+  type ScheduledReminderSourceType,
+  type ScheduledReminderStatus,
+} from './server/notificationScheduler.ts';
 import {
   fetchAccessibleApprovedChunks,
   fetchAccessibleAssetsAndMaintenance,
@@ -1394,73 +1420,332 @@ async function startServer() {
 
   // Server-side Notification Gateway Status (never exposes secrets)
   app.get('/api/notifications/status', requireAuth, (_req: AuthRequest, res: Response) => {
-    res.json(getNotificationGatewayStatus());
+    const stats = getSchedulerStats();
+    res.json(
+      getNotificationGatewayStatus({
+        schedulerActive: stats.active,
+        pendingSchedulesCount: stats.pendingCount,
+      })
+    );
   });
 
-  // Multi-Channel Notification Dispatch (Email via SMTP/Resend + WhatsApp via Fonnte/Meta Cloud API)
+  const parseCalendarEventBody = (raw: unknown): CalendarEventInput | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const obj = raw as Record<string, unknown>;
+    const startIso = typeof obj.startIso === 'string' ? obj.startIso.trim() : '';
+    if (!startIso || Number.isNaN(new Date(startIso).getTime())) return undefined;
+    const endIso = typeof obj.endIso === 'string' ? obj.endIso.trim() : '';
+    return {
+      title: typeof obj.title === 'string' ? obj.title.trim().slice(0, 200) : 'Undangan Rapat',
+      startIso,
+      endIso: endIso && !Number.isNaN(new Date(endIso).getTime()) ? endIso : undefined,
+      location: typeof obj.location === 'string' ? obj.location.trim().slice(0, 240) : '',
+      description: typeof obj.description === 'string' ? obj.description.trim().slice(0, 1500) : '',
+      organizerName: typeof obj.organizerName === 'string' ? obj.organizerName.trim().slice(0, 120) : '',
+    };
+  };
+
+  // Multi-Channel Notification Dispatch (Email via SMTP/Resend + optional .ics + WhatsApp via Fonnte/Meta)
   app.post(
     '/api/notifications/send',
     requireAuth,
     requireMenuAccess('notifications_send', 'insert'),
     async (req: AuthRequest, res: Response) => {
-    try {
-      const body = (req.body || {}) as Partial<DispatchNotificationRequest>;
-      const allowedCategories = new Set(['maintenance', 'meeting', 'sop_review', 'general']);
-      const allowedPriorities = new Set(['normal', 'warning', 'urgent']);
+      try {
+        const body = (req.body || {}) as Partial<DispatchNotificationRequest>;
+        const allowedCategories = new Set(['maintenance', 'meeting', 'sop_review', 'general']);
+        const allowedPriorities = new Set(['normal', 'warning', 'urgent']);
 
-      const category =
-        typeof body.category === 'string' && allowedCategories.has(body.category)
-          ? (body.category as DispatchNotificationRequest['category'])
-          : 'general';
-      const priority =
-        typeof body.priority === 'string' && allowedPriorities.has(body.priority)
-          ? (body.priority as DispatchNotificationRequest['priority'])
-          : 'normal';
-      const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
-      const message = typeof body.message === 'string' ? body.message.trim() : '';
+        const category =
+          typeof body.category === 'string' && allowedCategories.has(body.category)
+            ? (body.category as DispatchNotificationRequest['category'])
+            : 'general';
+        const priority =
+          typeof body.priority === 'string' && allowedPriorities.has(body.priority)
+            ? (body.priority as DispatchNotificationRequest['priority'])
+            : 'normal';
+        const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+        const message = typeof body.message === 'string' ? body.message.trim() : '';
 
-      if (!subject || !message) {
-        res.status(400).json({ error: 'Judul dan pesan notifikasi wajib diisi.' });
-        return;
+        if (!subject || !message) {
+          res.status(400).json({ error: 'Judul dan pesan notifikasi wajib diisi.' });
+          return;
+        }
+
+        const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+        if (rawRecipients.length === 0) {
+          res.status(400).json({ error: 'Pilih minimal satu penerima notifikasi.' });
+          return;
+        }
+
+        const senderName =
+          (typeof body.senderName === 'string' && body.senderName.trim()) ||
+          req.user?.name ||
+          req.user?.email ||
+          'Administrator';
+
+        const calendarEvent = parseCalendarEventBody(body.calendarEvent);
+
+        const result = await dispatchMultiChannelNotification({
+          category,
+          priority,
+          subject,
+          message,
+          channels: {
+            email: Boolean(body.channels?.email),
+            whatsapp: Boolean(body.channels?.whatsapp),
+          },
+          recipients: rawRecipients.slice(0, 50).map((r) => ({
+            uid: typeof r?.uid === 'string' ? r.uid : '',
+            name: typeof r?.name === 'string' ? r.name : 'Karyawan',
+            email: typeof r?.email === 'string' ? r.email : '',
+            phone: typeof r?.phone === 'string' ? r.phone : '',
+            erpCode: typeof r?.erpCode === 'string' ? r.erpCode : '',
+          })),
+          senderName,
+          calendarEvent,
+        });
+
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal mengirim notifikasi ke penerima.';
+        res.status(500).json({ error: message });
       }
-
-      const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
-      if (rawRecipients.length === 0) {
-        res.status(400).json({ error: 'Pilih minimal satu penerima notifikasi.' });
-        return;
-      }
-
-      const senderName =
-        (typeof body.senderName === 'string' && body.senderName.trim()) ||
-        req.user?.name ||
-        req.user?.email ||
-        'Administrator';
-
-      const result = await dispatchMultiChannelNotification({
-        category,
-        priority,
-        subject,
-        message,
-        channels: {
-          email: Boolean(body.channels?.email),
-          whatsapp: Boolean(body.channels?.whatsapp),
-        },
-        recipients: rawRecipients.slice(0, 50).map((r) => ({
-          uid: typeof r?.uid === 'string' ? r.uid : '',
-          name: typeof r?.name === 'string' ? r.name : 'Karyawan',
-          email: typeof r?.email === 'string' ? r.email : '',
-          phone: typeof r?.phone === 'string' ? r.phone : '',
-          erpCode: typeof r?.erpCode === 'string' ? r.erpCode : '',
-        })),
-        senderName,
-      });
-
-      res.json(result);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Gagal mengirim notifikasi ke penerima.';
-      res.status(500).json({ error: message });
     }
+  );
+
+  // Live Gateway Test-Send (verifies server .env SMTP/Resend & WhatsApp config with 1 click)
+  app.post(
+    '/api/notifications/test',
+    requireAuth,
+    requireMenuAccess('notifications_send', 'insert'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          email?: string;
+          phone?: string;
+          includeCalendarSample?: boolean;
+        };
+        const targetEmail = typeof body.email === 'string' ? body.email.trim() : '';
+        const targetPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+        if (!targetEmail && !targetPhone) {
+          res.status(400).json({
+            error: 'Isi minimal satu tujuan uji coba (Email tujuan dan/atau Nomor WhatsApp).',
+          });
+          return;
+        }
+
+        const senderName = req.user?.name || req.user?.email || 'Administrator';
+        const nowStr = new Date().toLocaleString('id-ID', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+
+        const startSample = new Date(Date.now() + 60 * 60_000);
+        const endSample = new Date(startSample.getTime() + 30 * 60_000);
+
+        const result = await dispatchMultiChannelNotification({
+          category: body.includeCalendarSample ? 'meeting' : 'general',
+          priority: 'normal',
+          subject: '[Uji Coba Gateway] NARA AI Notifikasi Email & WhatsApp',
+          message: [
+            'Halo! Ini adalah pesan uji coba koneksi gateway notifikasi NARA AI.',
+            `Waktu pengiriman: ${nowStr}`,
+            `Diuji oleh: ${senderName}`,
+            'Jika Anda menerima pesan ini secara langsung, berarti konfigurasi server SMTP/Resend atau WhatsApp Gateway Anda sudah aktif dan siap digunakan untuk pengiriman otomatis.',
+          ].join('\n'),
+          channels: {
+            email: Boolean(targetEmail),
+            whatsapp: Boolean(targetPhone),
+          },
+          recipients: [
+            {
+              uid: req.user?.uid || '',
+              name: senderName,
+              email: targetEmail,
+              phone: targetPhone,
+            },
+          ],
+          senderName,
+          calendarEvent: body.includeCalendarSample
+            ? {
+                title: '[Tes Kalender] Rapat Uji Coba NARA AI',
+                startIso: startSample.toISOString(),
+                endIso: endSample.toISOString(),
+                location: 'Ruang Rapat / Online',
+                description: 'Contoh lampiran undangan kalender (.ics) otomatis dari NARA AI.',
+                organizerName: senderName,
+              }
+            : undefined,
+        });
+
+        const stats = getSchedulerStats();
+        res.json({
+          ...result,
+          gatewayStatus: getNotificationGatewayStatus({
+            schedulerActive: stats.active,
+            pendingSchedulesCount: stats.pendingCount,
+          }),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal menjalankan uji coba gateway.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // List server-side scheduled automatic reminders
+  app.get(
+    '/api/notifications/schedules',
+    requireAuth,
+    (req: AuthRequest, res: Response) => {
+      const canView =
+        isSystemAdministrator(req) ||
+        hasMenuPermission(req.rbacPermissions, 'notifications', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'notifications_send', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'meetings', 'view') ||
+        hasMenuPermission(req.rbacPermissions, 'assets_maintenance', 'view');
+      if (!canView) {
+        res.status(403).json({
+          code: 'FORBIDDEN_ROLE_ACCESS',
+          error: 'Anda tidak memiliki akses untuk melihat daftar jadwal notifikasi otomatis.',
+        });
+        return;
+      }
+      const statusParam = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const allowedStatus = new Set([
+        'all',
+        'pending',
+        'processing',
+        'sent',
+        'partial',
+        'manual_fallback',
+        'failed',
+        'cancelled',
+      ]);
+      const jobs = listScheduledReminders({
+        status: allowedStatus.has(statusParam)
+          ? (statusParam as ScheduledReminderStatus | 'all')
+          : 'all',
+      });
+      res.json({
+        jobs,
+        stats: getSchedulerStats(),
+      });
+    }
+  );
+
+  // Create/Register a scheduled automatic reminder job (used by Meeting, Maintenance, and Notification Center)
+  app.post(
+    '/api/notifications/schedules',
+    requireAuth,
+    requireMenuAccess('notifications_send', 'insert'),
+    (req: AuthRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const channelsRaw = (body.channels || {}) as { email?: boolean; whatsapp?: boolean };
+        const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+        const created = createScheduledReminder({
+          sourceType:
+            typeof body.sourceType === 'string'
+              ? (body.sourceType as ScheduledReminderSourceType)
+              : 'MANUAL',
+          sourceId: typeof body.sourceId === 'string' ? body.sourceId : '',
+          sourceLabel: typeof body.sourceLabel === 'string' ? body.sourceLabel : '',
+          category:
+            typeof body.category === 'string'
+              ? (body.category as ScheduledReminderCategory)
+              : 'general',
+          priority:
+            typeof body.priority === 'string'
+              ? (body.priority as ScheduledReminderPriority)
+              : 'normal',
+          subject: typeof body.subject === 'string' ? body.subject : '',
+          message: typeof body.message === 'string' ? body.message : '',
+          scheduledAtIso: typeof body.scheduledAtIso === 'string' ? body.scheduledAtIso : '',
+          leadLabel: typeof body.leadLabel === 'string' ? body.leadLabel : 'Jadwal Otomatis',
+          channels: {
+            email: Boolean(channelsRaw.email),
+            whatsapp: Boolean(channelsRaw.whatsapp),
+          },
+          recipients: rawRecipients.slice(0, 50).map((r) => {
+            const item = (r || {}) as Record<string, unknown>;
+            return {
+              uid: typeof item.uid === 'string' ? item.uid : '',
+              name: typeof item.name === 'string' ? item.name : 'Penerima',
+              email: typeof item.email === 'string' ? item.email : '',
+              phone: typeof item.phone === 'string' ? item.phone : '',
+              erpCode: typeof item.erpCode === 'string' ? item.erpCode : '',
+            };
+          }),
+          calendarEvent: parseCalendarEventBody(body.calendarEvent),
+          createdByUid: req.user?.uid || '',
+          createdByName: req.user?.name || req.user?.email || 'Administrator',
+          replaceExistingForSource: Boolean(body.replaceExistingForSource),
+        });
+        res.status(201).json({ job: created, stats: getSchedulerStats() });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal membuat jadwal notifikasi.';
+        res.status(400).json({ error: message });
+      }
+    }
+  );
+
+  // Manually run a scheduled reminder immediately (dual-mode manual trigger)
+  app.post(
+    '/api/notifications/schedules/:id/run-now',
+    requireAuth,
+    requireMenuAccess('notifications_send', 'insert'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const id = String(req.params.id || '').trim();
+        const existing = getScheduledReminderById(id);
+        if (!existing) {
+          res.status(404).json({ error: 'Jadwal notifikasi tidak ditemukan.' });
+          return;
+        }
+        const updated = await runScheduledReminderNow(id);
+        res.json({ job: updated, stats: getSchedulerStats() });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal mengirim jadwal notifikasi.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Cancel or permanently delete a scheduled reminder
+  app.delete('/api/notifications/schedules/:id', requireAuth, (req: AuthRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = getScheduledReminderById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Jadwal notifikasi tidak ditemukan.' });
+      return;
+    }
+
+    const isOwner = Boolean(req.user?.uid && existing.createdByUid === req.user.uid);
+    const canDelete =
+      isSystemAdministrator(req) ||
+      hasMenuPermission(req.rbacPermissions, 'notifications_send', 'delete') ||
+      hasMenuPermission(req.rbacPermissions, 'notifications', 'delete') ||
+      (isOwner && hasMenuPermission(req.rbacPermissions, 'notifications_send', 'insert'));
+
+    if (!canDelete) {
+      res.status(403).json({
+        code: 'FORBIDDEN_ROLE_ACCESS',
+        error: 'Anda tidak memiliki hak untuk menghapus jadwal notifikasi ini.',
+      });
+      return;
+    }
+
+    const mode = req.query.mode === 'cancel' ? 'cancel' : 'delete';
+    if (mode === 'cancel') {
+      const cancelled = cancelScheduledReminder(id);
+      res.json({ ok: true, job: cancelled, stats: getSchedulerStats() });
+      return;
+    }
+    deleteScheduledReminder(id);
+    res.json({ ok: true, id, stats: getSchedulerStats() });
   });
 
   // Executive ERP Pulse for main Dashboard (strictly gated per user's RBAC module access)
@@ -1492,14 +1777,27 @@ async function startServer() {
       }
 
       const bypassCache = req.query.refresh === '1';
-      if (isAccurateProviderActive()) {
+      const period: 'active' | 'this_month' =
+        req.query.period === 'active' ? 'active' : 'this_month';
+      if (isAccurateProviderActive() && !isEmbeddedDemoModeActive()) {
         const now = new Date();
         const pad = (n: number) => String(n).padStart(2, '0');
         const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
         const monthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+        const effectiveFrom =
+          period === 'this_month'
+            ? monthStart >= ACTIVE_ERP_CUTOFF_DATE
+              ? monthStart
+              : ACTIVE_ERP_CUTOFF_DATE
+            : ACTIVE_ERP_CUTOFF_DATE;
+        const effectiveTo = period === 'this_month' ? todayStr : '';
+        const periodLabel =
+          period === 'this_month'
+            ? `${effectiveFrom} → ${effectiveTo}`
+            : `≥ ${effectiveFrom} (Aktif)`;
         const [salesRes, purchRes, stockRes] = await Promise.allSettled([
-          includeSales ? queryAccurateSalesData({ dateFrom: monthStart, dateTo: todayStr, limit: 15, bypassCache }) : Promise.resolve(null),
-          includePurchasing ? queryAccuratePurchasingData({ dateFrom: monthStart, dateTo: todayStr, limit: 15, bypassCache }) : Promise.resolve(null),
+          includeSales ? queryAccurateSalesData({ dateFrom: effectiveFrom, dateTo: effectiveTo, limit: 15, bypassCache }) : Promise.resolve(null),
+          includePurchasing ? queryAccuratePurchasingData({ dateFrom: effectiveFrom, dateTo: effectiveTo, limit: 15, bypassCache }) : Promise.resolve(null),
           includeStock ? queryAccurateWarehouseStock({ summaryOnly: true, bypassCache }) : Promise.resolve(null),
         ]);
         const s = salesRes.status === 'fulfilled' ? salesRes.value : null;
@@ -1508,9 +1806,9 @@ async function startServer() {
         res.json({
           connected: Boolean(s || p || st),
           source: 'mysql_direct',
-          periodLabel: `${monthStart} → ${todayStr}`,
-          dateFrom: monthStart,
-          dateTo: todayStr,
+          periodLabel,
+          dateFrom: effectiveFrom,
+          dateTo: effectiveTo,
           sales: s ? {
             revenue: Number(s.kpi.totalRevenue || 0),
             invoiceCount: Number(s.kpi.invoiceCount || 0),
@@ -1546,6 +1844,7 @@ async function startServer() {
         includeSales,
         includePurchasing,
         includeStock,
+        period,
       });
       res.json(data);
     } catch (err) {
@@ -1666,6 +1965,164 @@ async function startServer() {
     invalidateCallerProfileCache();
     res.json({ ok: true });
   });
+
+  // ===================== SOP-TO-ERP LIVE COMPLIANCE GUARD =====================
+  const canManageComplianceRules = (req: AuthRequest): boolean =>
+    Boolean(
+      isSystemAdministrator(req) ||
+        hasMenuPermission(req.rbacPermissions, 'sop_compliance', 'insert') ||
+        hasMenuPermission(req.rbacPermissions, 'sop_compliance', 'update') ||
+        hasMenuPermission(req.rbacPermissions, 'sop_manage', 'update'),
+    );
+
+  const requireComplianceManage = (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!canManageComplianceRules(req)) {
+      res.status(403).json({
+        code: 'FORBIDDEN_ROLE_ACCESS',
+        error: 'Anda tidak memiliki hak akses untuk mengubah aturan SOP Compliance Guard.',
+      });
+      return;
+    }
+    next();
+  };
+
+  app.get(
+    '/api/compliance/report',
+    requireAuth,
+    requireMenuAccess(['sop_compliance', 'sop_repo'], 'view'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const allowSales =
+          hasMenuPermission(req.rbacPermissions, 'erp_sales', 'view') ||
+          hasMenuPermission(req.rbacPermissions, 'erp_bi_sales', 'view');
+        const allowPurchasing =
+          hasMenuPermission(req.rbacPermissions, 'erp_purchasing', 'view') ||
+          hasMenuPermission(req.rbacPermissions, 'erp_bi_purchasing', 'view');
+        const allowInventory =
+          hasMenuPermission(req.rbacPermissions, 'erp_inventory', 'view') ||
+          hasMenuPermission(req.rbacPermissions, 'erp_bi_inventory', 'view');
+
+        const report = await evaluateComplianceGuard({
+          allowedDomains: {
+            sales: allowSales,
+            purchasing: allowPurchasing,
+            inventory: allowInventory,
+          },
+          canManageRules: canManageComplianceRules(req),
+          bypassCache: req.query.refresh === '1',
+        });
+        res.json(report);
+      } catch (err) {
+        res.status(500).json({
+          error: formatErpErrorForCaller(req, err, 'Gagal mengevaluasi kepatuhan SOP terhadap ERP.'),
+        });
+      }
+    },
+  );
+
+  app.get(
+    '/api/compliance/rules',
+    requireAuth,
+    requireMenuAccess(['sop_compliance', 'sop_repo'], 'view'),
+    (_req: AuthRequest, res: Response) => {
+      res.json({ rules: listComplianceRules() });
+    },
+  );
+
+  app.post(
+    '/api/compliance/rules',
+    requireAuth,
+    requireComplianceManage,
+    (req: AuthRequest, res: Response) => {
+      const actor = req.rbacUser?.username || req.rbacUser?.email || 'admin';
+      const result = createComplianceRule(req.body as UpsertComplianceRuleInput, actor);
+      if (result.error) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.status(201).json({ rule: result.rule });
+    },
+  );
+
+  app.patch(
+    '/api/compliance/rules/:id',
+    requireAuth,
+    requireComplianceManage,
+    (req: AuthRequest, res: Response) => {
+      const ruleId = String(req.params.id || '').trim();
+      const result = updateComplianceRule(ruleId, req.body as Partial<UpsertComplianceRuleInput>);
+      if (result.error) {
+        res.status(result.status || 400).json({ error: result.error });
+        return;
+      }
+      res.json({ rule: result.rule });
+    },
+  );
+
+  app.delete(
+    '/api/compliance/rules/:id',
+    requireAuth,
+    requireComplianceManage,
+    (req: AuthRequest, res: Response) => {
+      const ruleId = String(req.params.id || '').trim();
+      const result = deleteComplianceRule(ruleId);
+      if (result.error) {
+        res.status(result.status || 400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    '/api/compliance/rules/reset',
+    requireAuth,
+    requireComplianceManage,
+    (_req: AuthRequest, res: Response) => {
+      const rules = resetDefaultComplianceRules();
+      res.json({ ok: true, rules });
+    },
+  );
+
+  app.post(
+    '/api/compliance/extract-from-sop',
+    requireAuth,
+    requireComplianceManage,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          sopDocNumber?: string;
+          sopTitle?: string;
+          divisionName?: string;
+          purpose?: string;
+          scope?: string;
+          sections?: { title: string; content: string }[];
+        };
+        if (!body.sopTitle || !Array.isArray(body.sections) || body.sections.length === 0) {
+          res.status(400).json({ error: 'Pilih dokumen SOP yang memiliki isi bagian terlebih dahulu.' });
+          return;
+        }
+        const drafts = await extractComplianceRulesFromSop({
+          sopDocNumber: String(body.sopDocNumber || 'SOP').slice(0, 60),
+          sopTitle: String(body.sopTitle).slice(0, 180),
+          divisionName: String(body.divisionName || 'Umum').slice(0, 80),
+          purpose: String(body.purpose || '').slice(0, 1200),
+          scope: String(body.scope || '').slice(0, 1200),
+          sections: body.sections.slice(0, 20).map((s) => ({
+            title: String(s?.title || '').slice(0, 200),
+            content: String(s?.content || '').slice(0, 3000),
+          })),
+        });
+        res.json({ drafts });
+      } catch (err) {
+        const message = formatGeminiErrorMessage(
+          err,
+          'Gagal mengekstrak aturan kepatuhan dari dokumen SOP.',
+        );
+        res.status(500).json({ error: message });
+      }
+    },
+  );
 
   // Streaming Grounded Hybrid RAG Q&A (SSE) with server-enforced RBAC data gating
   app.post(
@@ -2565,7 +3022,8 @@ export class ErrorOverlay {}
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`SOP Brain server listening on http://0.0.0.0:${port}`);
+    startNotificationScheduler();
+    console.log(`NARA AI server listening on http://0.0.0.0:${port}`);
   });
 }
 
