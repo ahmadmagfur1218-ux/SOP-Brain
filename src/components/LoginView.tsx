@@ -8,11 +8,12 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  FileText,
   Headphones,
   Loader2,
   Lock,
-  TrendingUp,
+  MessageSquareText,
+  PieChart,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
@@ -197,19 +198,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const modules = [
     {
-      icon: TrendingUp,
+      icon: PieChart,
       label: t('auth.moduleErp'),
       desc: t('auth.moduleErpDesc'),
     },
     {
-      icon: FileText,
-      label: t('auth.moduleSop'),
-      desc: t('auth.moduleSopDesc'),
+      icon: MessageSquareText,
+      label: t('auth.moduleAi'),
+      desc: t('auth.moduleAiDesc'),
     },
     {
-      icon: Calendar,
-      label: t('auth.moduleMeeting'),
-      desc: t('auth.moduleMeetingDesc'),
+      icon: ShieldCheck,
+      label: t('auth.moduleSop'),
+      desc: t('auth.moduleSopDesc'),
     },
     {
       icon: Bell,
@@ -217,9 +218,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       desc: t('auth.moduleReminderDesc'),
     },
     {
-      icon: Headphones,
-      label: t('auth.moduleHelp'),
-      desc: t('auth.moduleHelpDesc'),
+      icon: Calendar,
+      label: t('auth.moduleMeeting'),
+      desc: t('auth.moduleMeetingDesc'),
     },
   ];
 
@@ -287,9 +288,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <div className="hidden lg:block space-y-2">
               <BrandLogo size="lg" variant="onDark" accentScheme="tosca" showDivider />
               <p className="text-xs sm:text-[13px] font-normal text-[#DAF2F2] dark:text-[#B9D9DC] tracking-normal">
-                Solusi Integrasi Bisnis Anda{' '}
+                {t('auth.brandSubTaglinePrefix')}{' '}
                 <span className="text-[#5EEAD4] dark:text-[#2DD4BF] font-semibold">
-                  dalam Satu Sistem
+                  {t('auth.brandSubTaglineAccent')}
                 </span>
               </p>
             </div>
@@ -300,9 +301,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 className="font-display text-4xl sm:text-5xl xl:text-[52px] font-normal tracking-tight leading-[1.1] text-white"
                 style={{ textWrap: 'balance' }}
               >
-                Semua Informasi,
+                {t('auth.heroHeadlineLine1')}
                 <br />
-                <span className="font-bold text-[#4AD9CC] dark:text-[#2DD4BF]">Satu Akses.</span>
+                <span className="font-bold text-[#4AD9CC] dark:text-[#2DD4BF]">
+                  {t('auth.heroHeadlineLine2')}
+                </span>
               </h1>
               <p className="text-sm sm:text-[15px] font-normal text-[#E1F4F4] dark:text-[#C4DFDF] leading-relaxed max-w-md">
                 {t('auth.heroTagline')}
