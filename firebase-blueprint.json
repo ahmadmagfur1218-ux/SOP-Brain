@@ -305,6 +305,8 @@
         "linkedSopId": { "type": "string", "maxLength": 128 },
         "linkedSopDocNumber": { "type": "string", "maxLength": 60 },
         "linkedSopTitle": { "type": "string", "maxLength": 240 },
+        "linkedSops": { "type": "array", "description": "List of multiple SOP documents created or linked from this meeting." },
+        "recordingAnalysis": { "type": "object", "description": "Multilingual audio transcription, summary, topic breakdown, and selective SOP candidates (no raw audio blobs)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

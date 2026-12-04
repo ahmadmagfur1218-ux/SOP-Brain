@@ -9,9 +9,11 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { fetchApiJson } from './apiClient';
 import {
   OperationType,
   db,
+  getFreshIdToken,
   handleFirestoreError,
   isBootstrapAdminEmail,
 } from './firebase';
@@ -20,8 +22,11 @@ import type {
   DirectoryMember,
   MeetingActionItem,
   MeetingDocument,
+  MeetingLinkedSopRef,
   MeetingMinuteVersion,
   MeetingParticipantResponse,
+  MeetingRecordingAnalysis,
+  MeetingSopCandidate,
   MeetingStatus,
   ParticipantAttendanceStatus,
   SopDocument,
@@ -572,18 +577,173 @@ export async function fetchMeetingMinuteVersions(
   }
 }
 
+export function getMeetingLinkedSops(meeting: MeetingDocument): MeetingLinkedSopRef[] {
+  const map = new Map<string, MeetingLinkedSopRef>();
+  for (const ref of meeting.linkedSops || []) {
+    if (ref?.sopId) {
+      map.set(ref.sopId, {
+        sopId: String(ref.sopId).slice(0, 128),
+        docNumber: String(ref.docNumber || '').slice(0, 60),
+        title: String(ref.title || '').slice(0, 240),
+        ...(ref.createdAtIso ? { createdAtIso: String(ref.createdAtIso).slice(0, 40) } : {}),
+      });
+    }
+  }
+  if (meeting.linkedSopId && !map.has(meeting.linkedSopId)) {
+    map.set(meeting.linkedSopId, {
+      sopId: meeting.linkedSopId.slice(0, 128),
+      docNumber: (meeting.linkedSopDocNumber || '').slice(0, 60),
+      title: (meeting.linkedSopTitle || '').slice(0, 240),
+    });
+  }
+  return Array.from(map.values()).slice(0, 30);
+}
+
+export function sanitizeRecordingAnalysisForFirestore(
+  raw: MeetingRecordingAnalysis
+): MeetingRecordingAnalysis {
+  const speakerEntries = Object.entries(raw.speakerMap || {}).slice(0, 40);
+  const cleanSpeakerMap: Record<string, string> = {};
+  for (const [k, v] of speakerEntries) {
+    const cleanKey = String(k || '').trim().slice(0, 60);
+    const cleanVal = String(v || '').trim().slice(0, 120);
+    if (cleanKey && cleanVal) {
+      cleanSpeakerMap[cleanKey] = cleanVal;
+    }
+  }
+
+  return {
+    targetLanguage:
+      raw.targetLanguage === 'en' || raw.targetLanguage === 'ja' ? raw.targetLanguage : 'id',
+    detectedLanguages: (raw.detectedLanguages || [])
+      .map((l) => String(l || '').slice(0, 12))
+      .filter(Boolean)
+      .slice(0, 10),
+    durationSeconds: Math.max(0, Math.min(86400, Math.round(Number(raw.durationSeconds) || 0))),
+    sourceType: raw.sourceType === 'upload' ? 'upload' : 'recording',
+    audioFileName: String(raw.audioFileName || '').slice(0, 160),
+    speakerMap: cleanSpeakerMap,
+    segments: (raw.segments || []).slice(0, 250).map((s, idx) => ({
+      id: String(s.id || `seg_${idx + 1}`).slice(0, 60),
+      timestamp: String(s.timestamp || '00:00').slice(0, 16),
+      speakerLabel: String(s.speakerLabel || 'Pembicara 1').slice(0, 60),
+      ...(s.speakerName ? { speakerName: String(s.speakerName).slice(0, 120) } : {}),
+      language: (['id', 'en', 'ja', 'ko', 'zh', 'other'].includes(s.language)
+        ? s.language
+        : 'other') as MeetingRecordingAnalysis['segments'][number]['language'],
+      originalText: String(s.originalText || '').slice(0, 1200),
+      translatedText: String(s.translatedText || '').slice(0, 1200),
+    })),
+    executiveSummary: String(raw.executiveSummary || '').slice(0, 8000),
+    detailedTopics: (raw.detailedTopics || []).slice(0, 15).map((t) => ({
+      topic: String(t.topic || '').slice(0, 180),
+      timeRange: String(t.timeRange || '').slice(0, 30),
+      summary: String(t.summary || '').slice(0, 1200),
+      keyPoints: (t.keyPoints || [])
+        .map((p) => String(p || '').slice(0, 400))
+        .filter(Boolean)
+        .slice(0, 10),
+    })),
+    decisions: (raw.decisions || [])
+      .map((d) => String(d || '').slice(0, 500))
+      .filter(Boolean)
+      .slice(0, 40),
+    actionItems: (raw.actionItems || []).slice(0, 40).map((a) => ({
+      task: String(a.task || '').slice(0, 400),
+      assigneeName: String(a.assigneeName || '').slice(0, 120),
+      dueDate: String(a.dueDate || '').slice(0, 30),
+    })),
+    sopCandidates: (raw.sopCandidates || []).slice(0, 15).map((c, idx) => ({
+      id: String(c.id || `cand_${idx + 1}`).slice(0, 80),
+      title: String(c.title || '').slice(0, 220),
+      docNumberSuggestion: String(c.docNumberSuggestion || '').slice(0, 60),
+      suggestedDivisionName: String(c.suggestedDivisionName || '').slice(0, 120),
+      suggestedDepartmentName: String(c.suggestedDepartmentName || '').slice(0, 120),
+      purpose: String(c.purpose || '').slice(0, 2500),
+      scope: String(c.scope || '').slice(0, 2500),
+      relatedRoles: (c.relatedRoles || [])
+        .map((r) => String(r || '').slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 15),
+      sections: (c.sections || []).slice(0, 15).map((sec, sIdx) => ({
+        title: String(sec.title || `Bagian ${sIdx + 1}`).slice(0, 200),
+        content: String(sec.content || '').slice(0, 3500),
+      })),
+      rationale: String(c.rationale || '').slice(0, 600),
+      sourceExcerpt: String(c.sourceExcerpt || '').slice(0, 500),
+      priority:
+        c.priority === 'Tinggi' || c.priority === 'Rendah' ? c.priority : 'Sedang',
+      ...(c.savedSopId ? { savedSopId: String(c.savedSopId).slice(0, 128) } : {}),
+      ...(c.savedSopDocNumber
+        ? { savedSopDocNumber: String(c.savedSopDocNumber).slice(0, 60) }
+        : {}),
+    })),
+    analyzedAtIso: String(raw.analyzedAtIso || new Date().toISOString()).slice(0, 40),
+    analyzedByName: String(raw.analyzedByName || 'Pengguna').slice(0, 120),
+  };
+}
+
+export async function saveMeetingRecordingAnalysis(params: {
+  meeting: MeetingDocument;
+  analysis: MeetingRecordingAnalysis;
+  actor: UserProfile;
+  directory: DirectoryMember[];
+  auditAction?: string;
+}): Promise<MeetingDocument> {
+  const { meeting, analysis, actor, directory, auditAction = 'Analisa Rekaman Meeting' } = params;
+  const cleanAnalysis = sanitizeRecordingAnalysisForFirestore(analysis);
+  try {
+    await updateDoc(doc(db, 'meetings', meeting.id), {
+      recordingAnalysis: cleanAnalysis,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `meetings/${meeting.id}`);
+  }
+
+  await recordAuditLog({
+    actor,
+    action: auditAction,
+    targetType: 'MEETING',
+    targetId: meeting.id,
+    targetLabel: meeting.title,
+    divisionId: meeting.divisionId || 'general',
+    detail: `Transkrip ${cleanAnalysis.segments.length} segmen (${cleanAnalysis.detectedLanguages.join(', ').toUpperCase() || 'ID'}), ${cleanAnalysis.sopCandidates.length} kandidat SOP`,
+    directory,
+  });
+
+  return {
+    ...meeting,
+    recordingAnalysis: cleanAnalysis,
+  };
+}
+
 export async function linkSopToMeeting(params: {
   meetingId: string;
   sop: SopDocument;
   actor: UserProfile;
   directory: DirectoryMember[];
+  existingLinkedSops?: MeetingLinkedSopRef[];
 }): Promise<void> {
-  const { meetingId, sop, actor, directory } = params;
+  const { meetingId, sop, actor, directory, existingLinkedSops = [] } = params;
+  const mergedMap = new Map<string, MeetingLinkedSopRef>();
+  for (const ref of existingLinkedSops) {
+    if (ref?.sopId) mergedMap.set(ref.sopId, ref);
+  }
+  mergedMap.set(sop.id, {
+    sopId: sop.id.slice(0, 128),
+    docNumber: sop.docNumber.slice(0, 60),
+    title: sop.title.slice(0, 240),
+    createdAtIso: new Date().toISOString(),
+  });
+  const nextLinkedSops = Array.from(mergedMap.values()).slice(0, 30);
+
   try {
     await updateDoc(doc(db, 'meetings', meetingId), {
       linkedSopId: sop.id.slice(0, 128),
       linkedSopDocNumber: sop.docNumber.slice(0, 60),
       linkedSopTitle: sop.title.slice(0, 240),
+      linkedSops: nextLinkedSops,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -600,6 +760,212 @@ export async function linkSopToMeeting(params: {
     detail: `Menautkan hasil meeting ke SOP ${sop.docNumber} (${sop.status})`,
     directory,
   });
+}
+
+export async function linkMultipleSopsToMeeting(params: {
+  meeting: MeetingDocument;
+  sops: SopDocument[];
+  updatedCandidates?: MeetingSopCandidate[];
+  actor: UserProfile;
+  directory: DirectoryMember[];
+}): Promise<MeetingDocument> {
+  const { meeting, sops, updatedCandidates, actor, directory } = params;
+  if (sops.length === 0) return meeting;
+
+  const existing = getMeetingLinkedSops(meeting);
+  const map = new Map<string, MeetingLinkedSopRef>();
+  for (const ref of existing) {
+    map.set(ref.sopId, ref);
+  }
+  const nowIso = new Date().toISOString();
+  for (const sop of sops) {
+    map.set(sop.id, {
+      sopId: sop.id.slice(0, 128),
+      docNumber: sop.docNumber.slice(0, 60),
+      title: sop.title.slice(0, 240),
+      createdAtIso: nowIso,
+    });
+  }
+  const nextLinkedSops = Array.from(map.values()).slice(0, 30);
+  const latestSop = sops[sops.length - 1];
+
+  const nextRecordingAnalysis =
+    meeting.recordingAnalysis && updatedCandidates
+      ? sanitizeRecordingAnalysisForFirestore({
+          ...meeting.recordingAnalysis,
+          sopCandidates: updatedCandidates,
+        })
+      : meeting.recordingAnalysis;
+
+  const updatePayload: Record<string, unknown> = {
+    linkedSopId: latestSop.id.slice(0, 128),
+    linkedSopDocNumber: latestSop.docNumber.slice(0, 60),
+    linkedSopTitle: latestSop.title.slice(0, 240),
+    linkedSops: nextLinkedSops,
+    updatedAt: serverTimestamp(),
+  };
+  if (nextRecordingAnalysis) {
+    updatePayload.recordingAnalysis = nextRecordingAnalysis;
+  }
+
+  try {
+    await updateDoc(doc(db, 'meetings', meeting.id), updatePayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `meetings/${meeting.id}`);
+  }
+
+  await recordAuditLog({
+    actor,
+    action: 'Buat SOP dari Rekaman Meeting',
+    targetType: 'MEETING',
+    targetId: meeting.id,
+    targetLabel: meeting.title,
+    divisionId: meeting.divisionId || 'general',
+    detail: `Menyimpan & menautkan ${sops.length} dokumen SOP: ${sops
+      .map((s) => s.docNumber)
+      .join(', ')}`.slice(0, 480),
+    directory,
+  });
+
+  return {
+    ...meeting,
+    linkedSopId: latestSop.id,
+    linkedSopDocNumber: latestSop.docNumber,
+    linkedSopTitle: latestSop.title,
+    linkedSops: nextLinkedSops,
+    ...(nextRecordingAnalysis ? { recordingAnalysis: nextRecordingAnalysis } : {}),
+  };
+}
+
+export async function transcribeMeetingAudioChunkApi(params: {
+  idToken?: string;
+  audioBlob: Blob;
+  fileName: string;
+  chunkIndex: number;
+  totalChunks: number;
+  offsetSeconds: number;
+  meetingTitle: string;
+  participantNames: string[];
+  expectedLanguages: string[];
+}): Promise<{ rawTranscript: string; chunkIndex: number; offsetSeconds: number }> {
+  const token = (await getFreshIdToken()) || params.idToken || '';
+  const form = new FormData();
+  form.append('audio', params.audioBlob, params.fileName);
+  form.append('chunkIndex', String(params.chunkIndex));
+  form.append('totalChunks', String(params.totalChunks));
+  form.append('offsetSeconds', String(params.offsetSeconds));
+  form.append('meetingTitle', params.meetingTitle);
+  form.append('participantNames', JSON.stringify(params.participantNames));
+  form.append('expectedLanguages', JSON.stringify(params.expectedLanguages));
+
+  return fetchApiJson<{ rawTranscript: string; chunkIndex: number; offsetSeconds: number }>(
+    '/api/meetings/transcribe-audio',
+    {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    },
+    'Gagal mentranskrip segmen audio meeting.'
+  );
+}
+
+export async function analyzeMeetingRecordingApi(params: {
+  idToken?: string;
+  meetingTitle: string;
+  divisionName: string;
+  existingAgenda: string;
+  participantNames: string[];
+  externalParticipants: string;
+  availableDivisions: { name: string; departments: string[] }[];
+  rawTranscripts: { chunkIndex: number; offsetSeconds: number; rawTranscript: string }[];
+  targetLanguage: 'id' | 'en' | 'ja';
+  durationSeconds: number;
+  sourceType: 'recording' | 'upload';
+  audioFileName?: string;
+}): Promise<MeetingRecordingAnalysis> {
+  const token = (await getFreshIdToken()) || params.idToken || '';
+  const resp = await fetchApiJson<{ analysis: MeetingRecordingAnalysis }>(
+    '/api/meetings/analyze-recording',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        meetingTitle: params.meetingTitle,
+        divisionName: params.divisionName,
+        existingAgenda: params.existingAgenda,
+        participantNames: params.participantNames,
+        externalParticipants: params.externalParticipants,
+        availableDivisions: params.availableDivisions,
+        rawTranscripts: params.rawTranscripts,
+        targetLanguage: params.targetLanguage,
+        durationSeconds: params.durationSeconds,
+        sourceType: params.sourceType,
+        audioFileName: params.audioFileName || '',
+      }),
+    },
+    'Gagal menganalisis transkrip & kandidat SOP.'
+  );
+  return resp.analysis;
+}
+
+export function formatRecordingTranscriptMarkdown(
+  meeting: MeetingDocument,
+  analysis: MeetingRecordingAnalysis
+): string {
+  const lines: string[] = [
+    `# Transkrip & Analisa AI Meeting: ${meeting.title}`,
+    `- **Tanggal:** ${meeting.date} · ${meeting.startTime}–${meeting.endTime}`,
+    `- **Divisi:** ${meeting.divisionName || 'Lintas Divisi'}`,
+    `- **Bahasa Terdeteksi:** ${analysis.detectedLanguages.map((l) => l.toUpperCase()).join(', ') || '-'}`,
+    `- **Bahasa Output:** ${analysis.targetLanguage.toUpperCase()}`,
+    '',
+    '## Ringkasan Eksekutif',
+    analysis.executiveSummary || '-',
+  ];
+
+  if (analysis.detailedTopics.length > 0) {
+    lines.push('', '## Rincian Pembahasan per Topik');
+    for (const topic of analysis.detailedTopics) {
+      lines.push(
+        `### ${topic.topic}${topic.timeRange ? ` (${topic.timeRange})` : ''}`,
+        topic.summary,
+        ...topic.keyPoints.map((kp) => `- ${kp}`),
+        ''
+      );
+    }
+  }
+
+  if (analysis.decisions.length > 0) {
+    lines.push('## Keputusan Rapat', ...analysis.decisions.map((d, i) => `${i + 1}. ${d}`), '');
+  }
+
+  if (analysis.actionItems.length > 0) {
+    lines.push(
+      '## Tindak Lanjut (Action Items)',
+      ...analysis.actionItems.map(
+        (a) => `- [ ] ${a.task} — PIC: ${a.assigneeName || '-'}${a.dueDate ? ` (Tenggat: ${a.dueDate})` : ''}`
+      ),
+      ''
+    );
+  }
+
+  if (analysis.segments.length > 0) {
+    lines.push('## Transkrip Detail Multi-Bahasa');
+    for (const seg of analysis.segments) {
+      const resolvedName = analysis.speakerMap[seg.speakerLabel] || seg.speakerName || seg.speakerLabel;
+      const langTag = seg.language.toUpperCase();
+      lines.push(`**[${seg.timestamp}] ${resolvedName} [${langTag}]:** ${seg.originalText}`);
+      if (seg.translatedText && seg.translatedText.trim() !== seg.originalText.trim()) {
+        lines.push(`> *Terjemahan (${analysis.targetLanguage.toUpperCase()}):* ${seg.translatedText}`);
+      }
+      lines.push('');
+    }
+  }
+
+  return lines.join('\n');
 }
 
 export async function deleteMeeting(

@@ -399,6 +399,34 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidRecordingAnalysis(rec) {
+      return rec is map
+        && rec.keys().hasAll([
+          'targetLanguage', 'detectedLanguages', 'durationSeconds', 'sourceType',
+          'speakerMap', 'segments', 'executiveSummary', 'detailedTopics',
+          'decisions', 'actionItems', 'sopCandidates', 'analyzedAtIso', 'analyzedByName'
+        ])
+        && rec.keys().hasOnly([
+          'targetLanguage', 'detectedLanguages', 'durationSeconds', 'sourceType',
+          'audioFileName', 'speakerMap', 'segments', 'executiveSummary', 'detailedTopics',
+          'decisions', 'actionItems', 'sopCandidates', 'analyzedAtIso', 'analyzedByName'
+        ])
+        && rec.targetLanguage in ['id', 'en', 'ja']
+        && isBoundedStringList(rec.detectedLanguages, 10)
+        && rec.durationSeconds is int && rec.durationSeconds >= 0 && rec.durationSeconds <= 86400
+        && rec.sourceType in ['recording', 'upload']
+        && (!('audioFileName' in rec) || isBoundedString(rec.audioFileName, 160))
+        && rec.speakerMap is map && rec.speakerMap.size() <= 40
+        && isBoundedMapList(rec.segments, 250)
+        && isBoundedString(rec.executiveSummary, 8000)
+        && isBoundedMapList(rec.detailedTopics, 15)
+        && isBoundedStringList(rec.decisions, 40)
+        && isBoundedMapList(rec.actionItems, 40)
+        && isBoundedMapList(rec.sopCandidates, 15)
+        && isBoundedString(rec.analyzedAtIso, 40)
+        && isBoundedString(rec.analyzedByName, 120);
+    }
+
     function isValidMeeting(data) {
       return data.keys().hasAll([
           'id', 'title', 'description', 'divisionId', 'divisionName',
@@ -416,7 +444,8 @@ service cloud.firestore {
           'participantResponses', 'externalParticipants', 'organizerUid',
           'organizerName', 'viewerUids', 'isPublic', 'minutesSummary',
           'decisions', 'actionItems', 'minutesVersion', 'minutesUpdatedByName',
-          'linkedSopId', 'linkedSopDocNumber', 'linkedSopTitle', 'createdAt', 'updatedAt'
+          'linkedSopId', 'linkedSopDocNumber', 'linkedSopTitle',
+          'linkedSops', 'recordingAnalysis', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isNonEmptyString(data.title, 240)
@@ -446,6 +475,8 @@ service cloud.firestore {
         && isBoundedString(data.linkedSopId, 128)
         && isBoundedString(data.linkedSopDocNumber, 60)
         && isBoundedString(data.linkedSopTitle, 240)
+        && (!('linkedSops' in data) || isBoundedMapList(data.linkedSops, 30))
+        && (!('recordingAnalysis' in data) || isValidRecordingAnalysis(data.recordingAnalysis))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1298,7 +1329,7 @@ service cloud.firestore {
               'status', 'participantResponses', 'minutesSummary', 'decisions',
               'actionItems', 'minutesVersion', 'minutesUpdatedByName',
               'linkedSopId', 'linkedSopDocNumber', 'linkedSopTitle',
-              'updatedAt'
+              'linkedSops', 'recordingAnalysis', 'updatedAt'
             ])
           )
         );

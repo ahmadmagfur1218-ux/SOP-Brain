@@ -18,6 +18,7 @@ import {
   MapPin,
   Mail,
   MessageCircle,
+  Mic,
   Plus,
   RotateCcw,
   Save,
@@ -38,6 +39,7 @@ import {
   fetchMeetingMinuteVersions,
   formatMeetingMinutesForAiSop,
   formatMeetingMinutesMarkdown,
+  getMeetingLinkedSops,
   saveMeetingMinutesWithHistory,
   sortMeetings,
   updateMeetingSchedule,
@@ -54,7 +56,9 @@ import {
 } from '../lib/notificationService';
 import { makeSafeId } from '../lib/sopService';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { MeetingRecordingStudio } from './MeetingRecordingStudio';
 import type {
+  Department,
   DirectoryMember,
   Division,
   MeetingActionItem,
@@ -63,6 +67,7 @@ import type {
   MeetingStatus,
   ParticipantAttendanceStatus,
   ReminderComposeDraft,
+  SopDocument,
   UserProfile,
 } from '../types/sop';
 
@@ -70,12 +75,14 @@ interface MeetingViewProps {
   user: UserProfile;
   idToken?: string;
   divisions: Division[];
+  departments: Department[];
   directory: DirectoryMember[];
   meetings: MeetingDocument[];
   initialSelectedMeetingId?: string | null;
   onClearInitialSelection?: () => void;
   onMeetingsChange: (next: MeetingDocument[]) => void;
   onConvertMinutesToSop: (notes: string, titleHint: string, meetingId: string) => void;
+  onSopCreated?: (saved: SopDocument) => void;
   onOpenLinkedSop: (sopId: string) => void;
   browserNotifPermission: NotificationPermission | 'unsupported';
   onRequestBrowserNotif: () => Promise<void>;
@@ -178,12 +185,14 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
   user,
   idToken = '',
   divisions,
+  departments,
   directory,
   meetings,
   initialSelectedMeetingId,
   onClearInitialSelection,
   onMeetingsChange,
   onConvertMinutesToSop,
+  onSopCreated,
   onOpenLinkedSop,
   browserNotifPermission,
   onRequestBrowserNotif,
@@ -250,7 +259,7 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedMeetingId || meetings[0]?.id || null
   );
-  const [detailTab, setDetailTab] = useState<'detail' | 'minutes' | 'history'>('detail');
+  const [detailTab, setDetailTab] = useState<'detail' | 'recording' | 'minutes' | 'history'>('detail');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Feedback banners
@@ -1124,14 +1133,28 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
                             </span>
                           </>
                         )}
-                        {mtg.linkedSopDocNumber && (
+                        {mtg.recordingAnalysis && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-emerald-700 dark:text-emerald-400 font-medium font-mono">
-                              SOP {mtg.linkedSopDocNumber}
+                            <span className="text-[var(--accent-text)] dark:text-teal-400 font-medium">
+                              AI Rekaman ({mtg.recordingAnalysis.detectedLanguages.map((l) => l.toUpperCase()).join('/') || 'ID'})
                             </span>
                           </>
                         )}
+                        {(() => {
+                          const linkedList = getMeetingLinkedSops(mtg);
+                          if (linkedList.length === 0) return null;
+                          return (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium font-mono">
+                                {linkedList.length > 1
+                                  ? `${linkedList.length} SOP`
+                                  : `SOP ${linkedList[0].docNumber}`}
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
 
                       {countdown && (
@@ -1236,29 +1259,40 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Linked SOP Notice (if converted) */}
-                  {selectedMeeting.linkedSopId && (
-                    <div className="px-3.5 py-2.5 bg-[var(--success-soft)] dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
-                        <BookOpen className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        <span className="truncate">
-                          Telah dijadikan SOP:{' '}
-                          <strong className="font-mono">{selectedMeeting.linkedSopDocNumber}</strong>{' '}
-                          — {selectedMeeting.linkedSopTitle}
-                        </span>
+                  {/* Linked SOPs Notice (supports 1 or multiple SOPs created from this meeting) */}
+                  {(() => {
+                    const linkedList = getMeetingLinkedSops(selectedMeeting);
+                    if (linkedList.length === 0) return null;
+                    return (
+                      <div className="px-3.5 py-2.5 bg-[var(--success-soft)] dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/70 rounded-lg space-y-1.5 text-xs">
+                        <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
+                          <BookOpen className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <span>
+                            {linkedList.length > 1
+                              ? `${linkedList.length} Dokumen SOP Terkait Meeting Ini:`
+                              : 'Telah dijadikan SOP:'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {linkedList.map((ref) => (
+                            <button
+                              key={ref.sopId}
+                              type="button"
+                              onClick={() => onOpenLinkedSop(ref.sopId)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/85 dark:bg-slate-900/80 border border-emerald-200/90 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
+                            >
+                              <strong className="font-mono">{ref.docNumber}</strong>
+                              <span className="truncate max-w-[220px]">— {ref.title}</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">→</span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenLinkedSop(selectedMeeting.linkedSopId)}
-                        className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Buka Dokumen SOP →
-                      </button>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Segmented Detail Tabs */}
-                  <div className="flex items-center gap-1 p-1 bg-[var(--surface-3)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800 rounded-lg w-fit">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--surface-3)] dark:bg-slate-950 border border-[var(--border)] dark:border-slate-800 rounded-lg w-fit max-w-full">
                     <button
                       type="button"
                       onClick={() => setDetailTab('detail')}
@@ -1270,6 +1304,24 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
                     >
                       <Users className="w-3.5 h-3.5" />
                       <span>Detail &amp; Peserta</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDetailTab('recording')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        detailTab === 'recording'
+                          ? 'bg-[var(--surface)] dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Mic className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      <span>Rekaman &amp; AI SOP</span>
+                      {selectedMeeting.recordingAnalysis &&
+                        selectedMeeting.recordingAnalysis.sopCandidates.length > 0 && (
+                          <span className="text-[10px] font-mono font-semibold px-1.5 py-0.2 rounded bg-[var(--accent-soft)] dark:bg-teal-950/70 text-[var(--accent-text)] dark:text-teal-300">
+                            {selectedMeeting.recordingAnalysis.sopCandidates.length}
+                          </span>
+                        )}
                     </button>
                     <button
                       type="button"
@@ -1299,6 +1351,28 @@ export const MeetingView: React.FC<MeetingViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Tab 1.5: Rekaman Audio, Transkrip Multi-Bahasa & Ekstraksi SOP */}
+                {detailTab === 'recording' && (
+                  <MeetingRecordingStudio
+                    meeting={selectedMeeting}
+                    user={user}
+                    idToken={idToken}
+                    divisions={divisions}
+                    departments={departments}
+                    directory={directory}
+                    canEditMinutes={canEditMinutes(selectedMeeting)}
+                    onMeetingUpdated={(updated) => {
+                      const next = sortMeetings(
+                        meetings.map((m) => (m.id === updated.id ? updated : m))
+                      );
+                      onMeetingsChange(next);
+                    }}
+                    onSopCreated={onSopCreated}
+                    onOpenLinkedSop={onOpenLinkedSop}
+                    onSwitchToMinutesTab={() => setDetailTab('minutes')}
+                  />
+                )}
 
                 {/* Tab 1: Detail & Peserta */}
                 {detailTab === 'detail' && (

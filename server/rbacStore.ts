@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import {
   buildPresetPermissionMatrix,
   createEmptyPermissionMatrix,
@@ -12,11 +11,9 @@ import {
   type RolePermissionMatrix,
 } from '../src/config/menuRegistry.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
-  : path.resolve(__dirname, '../data');
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'rbac-store.json');
 
 // Session signing secret: reads env var with cryptographically secure ephemeral fallback

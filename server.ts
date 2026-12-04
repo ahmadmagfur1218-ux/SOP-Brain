@@ -1,5 +1,6 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -11,7 +12,6 @@ import * as XLSX from 'xlsx';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import type { DecodedIdToken } from 'firebase-admin/auth';
-import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   analyzeModuleImageWithAi,
   buildRetrievalQuery,
@@ -28,6 +28,11 @@ import {
   summarizeVisualPdfAttachment,
   tryEmbedText,
 } from './server/ai.ts';
+import {
+  analyzeMeetingTranscriptWithAi,
+  resolveAllowedAudioMime,
+  transcribeMeetingAudioChunk,
+} from './server/meetingAudioAi.ts';
 import {
   buildAssetMaintenanceAiContext,
   isAssetMaintenanceQuery,
@@ -108,6 +113,7 @@ import {
   getScheduledReminderById,
   getSchedulerStats,
   listScheduledReminders,
+  processDueScheduledReminders,
   runScheduledReminderNow,
   startNotificationScheduler,
   type ScheduledReminderCategory,
@@ -175,8 +181,25 @@ import {
 
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+function resolveServerRootDir(): string {
+  if (typeof __dirname === 'string' && __dirname) {
+    return __dirname;
+  }
+  try {
+    if (typeof import.meta !== 'undefined' && import.meta.url) {
+      return path.dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // Fallback to cwd when bundled to CJS
+  }
+  return process.cwd();
+}
+
+const SERVER_ROOT_DIR = resolveServerRootDir();
+
+const firebaseConfig = JSON.parse(
+  fs.readFileSync(path.join(SERVER_ROOT_DIR, 'firebase-applet-config.json'), 'utf8')
+) as { projectId: string };
 
 if (!getApps().length) {
   initializeApp({
@@ -422,6 +445,34 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'sop-brain' });
+  });
+
+  // External Cron Job trigger for cPanel / shared hosting where Passenger may idle between requests
+  app.get('/api/notifications/cron-tick', async (req: Request, res: Response) => {
+    const configuredSecret = (process.env.CRON_SECRET || '').trim();
+    if (!configuredSecret) {
+      res.status(503).json({
+        error: 'CRON_SECRET belum dikonfigurasi pada environment variables server.',
+      });
+      return;
+    }
+    const provided =
+      (typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : '') ||
+      (typeof req.query.secret === 'string' ? req.query.secret : '');
+    const a = Buffer.from(provided.trim(), 'utf8');
+    const b = Buffer.from(configuredSecret, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Token cron tidak valid.' });
+      return;
+    }
+    try {
+      const result = await processDueScheduledReminders();
+      res.json({ ok: true, ...result, ranAt: new Date().toISOString() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menjalankan cron pengingat.',
+      });
+    }
   });
 
   // ===================== RBAC: AUTHENTICATION, USER LOGIN & USER ROLE APIs =====================
@@ -2805,6 +2856,146 @@ async function startServer() {
     }
   });
 
+  // Meeting Audio Recording & Multilingual Transcription (Step 1: Transcribe single audio chunk or uploaded file)
+  app.post(
+    '/api/meetings/transcribe-audio',
+    requireAuth,
+    requireMenuAccess(['meetings', 'meetings_minutes'], 'view'),
+    upload.single('audio'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const file = req.file;
+        if (!file || !file.buffer || file.buffer.length === 0) {
+          res.status(400).json({ error: 'File audio rekaman tidak ditemukan.' });
+          return;
+        }
+        const allowedMime = resolveAllowedAudioMime(file.mimetype || '', file.originalname || '');
+        if (!allowedMime) {
+          res.status(400).json({
+            error:
+              'Format audio tidak didukung. Gunakan MP3, WAV, M4A, WEBM, OGG, AAC, atau FLAC.',
+          });
+          return;
+        }
+
+        const chunkIndex = Math.max(0, Number(req.body?.chunkIndex) || 0);
+        const totalChunks = Math.max(1, Math.min(48, Number(req.body?.totalChunks) || 1));
+        const offsetSeconds = Math.max(0, Number(req.body?.offsetSeconds) || 0);
+        const meetingTitle = String(req.body?.meetingTitle || '').slice(0, 240);
+
+        let participantNames: string[] = [];
+        try {
+          const parsedP = JSON.parse(String(req.body?.participantNames || '[]'));
+          if (Array.isArray(parsedP)) {
+            participantNames = parsedP.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 40);
+          }
+        } catch {
+          participantNames = [];
+        }
+
+        let expectedLanguages: string[] = [];
+        try {
+          const parsedL = JSON.parse(String(req.body?.expectedLanguages || '[]'));
+          if (Array.isArray(parsedL)) {
+            expectedLanguages = parsedL.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10);
+          }
+        } catch {
+          expectedLanguages = [];
+        }
+
+        const result = await transcribeMeetingAudioChunk({
+          audioBuffer: file.buffer,
+          mimeType: allowedMime,
+          fileName: file.originalname || `recording_chunk_${chunkIndex + 1}.webm`,
+          chunkIndex,
+          totalChunks,
+          offsetSeconds,
+          meetingTitle,
+          participantNames,
+          expectedLanguages,
+        });
+
+        res.json(result);
+      } catch (err) {
+        console.error('Error in /api/meetings/transcribe-audio:', err);
+        const message = formatGeminiErrorMessage(err, 'Gagal mentranskrip audio meeting.');
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Meeting Audio Multilingual Analysis, Summary, Action Items & Selective Multi-SOP Candidate Extraction
+  app.post(
+    '/api/meetings/analyze-recording',
+    requireAuth,
+    requireMenuAccess(['meetings', 'meetings_minutes'], 'view'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          meetingTitle?: string;
+          divisionName?: string;
+          existingAgenda?: string;
+          participantNames?: string[];
+          externalParticipants?: string;
+          availableDivisions?: { name: string; departments: string[] }[];
+          rawTranscripts?: { chunkIndex: number; offsetSeconds: number; rawTranscript: string }[];
+          targetLanguage?: string;
+          durationSeconds?: number;
+          sourceType?: string;
+          audioFileName?: string;
+        };
+
+        if (!Array.isArray(body.rawTranscripts) || body.rawTranscripts.length === 0) {
+          res.status(400).json({ error: 'Transkrip audio belum tersedia untuk dianalisis.' });
+          return;
+        }
+
+        const targetLanguage: 'id' | 'en' | 'ja' =
+          body.targetLanguage === 'en' || body.targetLanguage === 'ja' ? body.targetLanguage : 'id';
+        const sourceType: 'recording' | 'upload' =
+          body.sourceType === 'upload' ? 'upload' : 'recording';
+
+        const analysis = await analyzeMeetingTranscriptWithAi({
+          meetingTitle: String(body.meetingTitle || '').slice(0, 240),
+          divisionName: String(body.divisionName || '').slice(0, 120),
+          existingAgenda: String(body.existingAgenda || '').slice(0, 4000),
+          participantNames: Array.isArray(body.participantNames)
+            ? body.participantNames.map((n) => String(n || '').trim()).filter(Boolean).slice(0, 40)
+            : [],
+          externalParticipants: String(body.externalParticipants || '').slice(0, 500),
+          availableDivisions: Array.isArray(body.availableDivisions)
+            ? body.availableDivisions.slice(0, 30).map((d) => ({
+                name: String(d?.name || '').slice(0, 120),
+                departments: Array.isArray(d?.departments)
+                  ? d.departments.map((dep) => String(dep || '').slice(0, 120)).filter(Boolean).slice(0, 20)
+                  : [],
+              }))
+            : [],
+          rawTranscripts: body.rawTranscripts.slice(0, 48).map((c, idx) => ({
+            chunkIndex: Number.isFinite(Number(c?.chunkIndex)) ? Number(c.chunkIndex) : idx,
+            offsetSeconds: Math.max(0, Number(c?.offsetSeconds) || 0),
+            rawTranscript: String(c?.rawTranscript || '').slice(0, 25_000),
+          })),
+          targetLanguage,
+          durationSeconds: Math.max(0, Number(body.durationSeconds) || 0),
+          sourceType,
+          audioFileName: String(body.audioFileName || '').slice(0, 160),
+          analyzedByName:
+            req.rbacUser?.fullName || req.user?.name || req.user?.email || 'Pengguna',
+        });
+
+        res.json({ analysis });
+      } catch (err) {
+        console.error('Error in /api/meetings/analyze-recording:', err);
+        const message = formatGeminiErrorMessage(
+          err,
+          'Gagal menganalisis transkrip & mengekstrak kandidat SOP.'
+        );
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
   // Ensure /api/* routes never fall through to Vite/SPA HTML
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
@@ -2919,7 +3110,7 @@ export class ErrorOverlay {}
       }
     });
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.resolve(SERVER_ROOT_DIR, 'dist');
     const gzipCache = new Map<string, { data: Buffer; contentType: string }>();
     const compressibleMimeByExt: Record<string, string> = {
       '.js': 'application/javascript; charset=utf-8',

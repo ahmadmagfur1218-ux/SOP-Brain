@@ -2037,6 +2037,7 @@ function SopBrainApp() {
                   user={user}
                   idToken={idToken}
                   divisions={divisions}
+                  departments={departments}
                   directory={directory}
                   meetings={meetings}
                   initialSelectedMeetingId={selectedMeetingId}
@@ -2045,6 +2046,9 @@ function SopBrainApp() {
                   onConvertMinutesToSop={(notes, titleHint, meetingId) => {
                     setAiPrefill({ notes, titleHint, meetingId });
                     setActiveView('ai-studio');
+                  }}
+                  onSopCreated={(saved) => {
+                    setSops((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
                   }}
                   onOpenLinkedSop={(sopId) => {
                     void handleOpenSopCitation(sopId);
@@ -2134,6 +2138,15 @@ function SopBrainApp() {
                               linkedSopId: saved.id,
                               linkedSopDocNumber: saved.docNumber,
                               linkedSopTitle: saved.title,
+                              linkedSops: [
+                                ...(m.linkedSops || []).filter((r) => r.sopId !== saved.id),
+                                {
+                                  sopId: saved.id,
+                                  docNumber: saved.docNumber,
+                                  title: saved.title,
+                                  createdAtIso: new Date().toISOString(),
+                                },
+                              ],
                             }
                           : m
                       )

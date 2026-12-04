@@ -1,9 +1,35 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite';
 import type mysql from 'mysql2/promise';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+type DatabaseSyncCtor = new (location: string) => NodeDatabaseSync;
+
+let cachedSqliteCtor: DatabaseSyncCtor | null | undefined;
+
+function loadDatabaseSyncCtor(): DatabaseSyncCtor | null {
+  if (cachedSqliteCtor !== undefined) return cachedSqliteCtor;
+  try {
+    const req =
+      typeof require === 'function'
+        ? require
+        : createRequire(path.resolve(process.cwd(), 'package.json'));
+    const mod = req('node:sqlite') as { DatabaseSync?: DatabaseSyncCtor };
+    cachedSqliteCtor = typeof mod?.DatabaseSync === 'function' ? mod.DatabaseSync : null;
+  } catch {
+    cachedSqliteCtor = null;
+  }
+  return cachedSqliteCtor;
+}
+
+export function isEmbeddedSqliteSupported(): boolean {
+  return loadDatabaseSyncCtor() !== null;
+}
+
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const DEMO_MODE_STATE_PATH = path.join(DATA_DIR, 'erp-demo-mode.json');
 const DEMO_SQLITE_PATH = path.join(DATA_DIR, 'erp_nara_demo.sqlite');
 const DEMO_SEED_SQL_PATH = path.resolve(process.cwd(), 'scripts', 'erp_demo_seed.sql');
@@ -16,7 +42,7 @@ interface DemoModeState {
 }
 
 let cachedState: DemoModeState | null = null;
-let cachedDb: DatabaseSync | null = null;
+let cachedDb: NodeDatabaseSync | null = null;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -43,10 +69,14 @@ function readDemoModeState(): DemoModeState {
     }
   }
 
-  // Default aktif jika file state belum ada, agar demo langsung jalan tanpa bridge/server eksternal.
-  // Dapat dinonaktifkan lewat env ERP_EMBEDDED_DEMO=false atau tombol Administrator di UI.
+  // Default aktif jika file state belum ada dan runtime mendukung node:sqlite (Node 22+),
+  // agar demo langsung jalan tanpa bridge/server eksternal. Pada Node 20 (cPanel), otomatis nonaktif (gunakan ERP Live).
   const envDefault = String(process.env.ERP_EMBEDDED_DEMO ?? 'true').trim().toLowerCase();
-  const defaultEnabled = envDefault !== 'false' && envDefault !== '0' && fs.existsSync(DEMO_SEED_SQL_PATH);
+  const defaultEnabled =
+    isEmbeddedSqliteSupported() &&
+    envDefault !== 'false' &&
+    envDefault !== '0' &&
+    fs.existsSync(DEMO_SEED_SQL_PATH);
   cachedState = {
     enabled: defaultEnabled,
     updatedAt: new Date().toISOString(),
@@ -64,6 +94,7 @@ function persistDemoModeState(state: DemoModeState): void {
 }
 
 export function isEmbeddedDemoModeActive(): boolean {
+  if (!isEmbeddedSqliteSupported()) return false;
   return readDemoModeState().enabled;
 }
 
@@ -242,7 +273,7 @@ const FULL_MONTHS = [
   'December',
 ];
 
-function registerMysqlUdfs(db: DatabaseSync): void {
+function registerMysqlUdfs(db: NodeDatabaseSync): void {
   const pad2 = (n: number) => String(n).padStart(2, '0');
 
   db.function('DATABASE', () => EMBEDDED_DEMO_DB_NAME);
@@ -516,7 +547,7 @@ function convertMysqlSeedToSqliteStatements(rawSql: string): string[] {
   return sqliteStmts;
 }
 
-function rebuildInfoSchemaMetadata(db: DatabaseSync): void {
+function rebuildInfoSchemaMetadata(db: NodeDatabaseSync): void {
   db.exec(`
     DROP TABLE IF EXISTS _erp_info_schema_tables;
     CREATE TABLE _erp_info_schema_tables (
@@ -601,8 +632,15 @@ function rebuildInfoSchemaMetadata(db: DatabaseSync): void {
   }
 }
 
-function getOrCreateDemoDb(): DatabaseSync {
+function getOrCreateDemoDb(): NodeDatabaseSync {
   if (cachedDb) return cachedDb;
+
+  const SqliteCtor = loadDatabaseSyncCtor();
+  if (!SqliteCtor) {
+    throw new Error(
+      'Mode Demo SQLite lokal memerlukan Node.js 22+. Pada server Node.js 20 (cPanel), gunakan koneksi ERP Live (MySQL Bridge / Accurate Online).'
+    );
+  }
 
   ensureDataDir();
   if (!fs.existsSync(DEMO_SEED_SQL_PATH)) {
@@ -635,7 +673,7 @@ function getOrCreateDemoDb(): DatabaseSync {
     }
   }
 
-  const db = new DatabaseSync(DEMO_SQLITE_PATH);
+  const db = new SqliteCtor(DEMO_SQLITE_PATH);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
   registerMysqlUdfs(db);
 

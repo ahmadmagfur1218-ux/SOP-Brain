@@ -308,6 +308,66 @@ export interface MeetingActionItem {
   done: boolean;
 }
 
+export type MeetingLanguageCode = 'id' | 'en' | 'ja' | 'ko' | 'zh' | 'other';
+
+export interface MeetingTranscriptSegment {
+  id: string;
+  timestamp: string;
+  speakerLabel: string;
+  speakerName?: string;
+  language: MeetingLanguageCode;
+  originalText: string;
+  translatedText: string;
+}
+
+export interface MeetingDiscussionTopic {
+  topic: string;
+  timeRange?: string;
+  summary: string;
+  keyPoints: string[];
+}
+
+export interface MeetingSopCandidate {
+  id: string;
+  title: string;
+  docNumberSuggestion: string;
+  suggestedDivisionName: string;
+  suggestedDepartmentName: string;
+  purpose: string;
+  scope: string;
+  relatedRoles: string[];
+  sections: { title: string; content: string }[];
+  rationale: string;
+  sourceExcerpt: string;
+  priority: 'Tinggi' | 'Sedang' | 'Rendah';
+  savedSopId?: string;
+  savedSopDocNumber?: string;
+}
+
+export interface MeetingLinkedSopRef {
+  sopId: string;
+  docNumber: string;
+  title: string;
+  createdAtIso?: string;
+}
+
+export interface MeetingRecordingAnalysis {
+  targetLanguage: 'id' | 'en' | 'ja';
+  detectedLanguages: string[];
+  durationSeconds: number;
+  sourceType: 'recording' | 'upload';
+  audioFileName?: string;
+  speakerMap: Record<string, string>;
+  segments: MeetingTranscriptSegment[];
+  executiveSummary: string;
+  detailedTopics: MeetingDiscussionTopic[];
+  decisions: string[];
+  actionItems: { task: string; assigneeName: string; dueDate: string }[];
+  sopCandidates: MeetingSopCandidate[];
+  analyzedAtIso: string;
+  analyzedByName: string;
+}
+
 export interface MeetingDocument {
   id: string;
   title: string;
@@ -337,6 +397,8 @@ export interface MeetingDocument {
   linkedSopId: string;
   linkedSopDocNumber: string;
   linkedSopTitle: string;
+  linkedSops?: MeetingLinkedSopRef[];
+  recordingAnalysis?: MeetingRecordingAnalysis;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
